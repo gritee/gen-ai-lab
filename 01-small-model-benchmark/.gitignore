@@ -4,6 +4,8 @@ __pycache__/
 # re-fetchable or regenerable; see data/DATASET.md
 data/raw/
 data/dataset.jsonl
+# rows removed by filter_long.py; full third-party page text, same as dataset.jsonl
+data/excluded.jsonl
 
 # local helper
 pipeline/make_manifest.py

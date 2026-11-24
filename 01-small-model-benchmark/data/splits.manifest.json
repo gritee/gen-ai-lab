@@ -1,0 +1,87 @@
+{
+  "file": "data/splits.json",
+  "sha256": "11c1a600074ad3d1afd110e54c2600ce1615e4578b558d0799736ce7d57fb33c",
+  "dataset_sha256": "36ec008d5d49fc1c923b787533ec719c0b2889b036fc6f51d85772c04c3d2a38",
+  "seed": 42,
+  "checks_passed": [
+    "dataset hash matches",
+    "every row in exactly one split",
+    "no site or copied recipe in more than one split",
+    "pilot is a subset of dev"
+  ],
+  "groups": 1539,
+  "splits": {
+    "dev": {
+      "rows": 463,
+      "ingredient_lines": 4669,
+      "unit_rate": 0.77,
+      "input_chars": {
+        "min": 383,
+        "median": 7437,
+        "p90": 13102,
+        "p99": 22805,
+        "max": 24908
+      },
+      "ingredients_per_recipe": {
+        "median": 10,
+        "max": 40
+      },
+      "domains": 308,
+      "top_domain_share": 0.0475
+    },
+    "test": {
+      "rows": 464,
+      "ingredient_lines": 4749,
+      "unit_rate": 0.7597,
+      "input_chars": {
+        "min": 700,
+        "median": 6895,
+        "p90": 14038,
+        "p99": 20790,
+        "max": 23853
+      },
+      "ingredients_per_recipe": {
+        "median": 9.0,
+        "max": 33
+      },
+      "domains": 310,
+      "top_domain_share": 0.028
+    },
+    "train": {
+      "rows": 1393,
+      "ingredient_lines": 14034,
+      "unit_rate": 0.7782,
+      "input_chars": {
+        "min": 449,
+        "median": 7107,
+        "p90": 13350,
+        "p99": 24389,
+        "max": 30956
+      },
+      "ingredients_per_recipe": {
+        "median": 9,
+        "max": 45
+      },
+      "domains": 921,
+      "top_domain_share": 0.028
+    },
+    "pilot": {
+      "rows": 100,
+      "ingredient_lines": 979,
+      "unit_rate": 0.7385,
+      "input_chars": {
+        "min": 401,
+        "median": 7114,
+        "p90": 12267,
+        "p99": 24881,
+        "max": 24908
+      },
+      "ingredients_per_recipe": {
+        "median": 9.0,
+        "max": 21
+      },
+      "domains": 85,
+      "top_domain_share": 0.05
+    }
+  }
+}

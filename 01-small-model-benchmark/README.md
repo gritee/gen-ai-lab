@@ -8,13 +8,13 @@ its labels are (and are not).
 ## Layout
 
 ```text
-configs/    one file per experiment
-data/
-pipeline/
+configs/     one file per experiment
+data/        dataset, splits, manifests (see data/DATASET.md for the stages)
+pipeline/    builds, filters and splits the dataset; `make` runs the stages after the build
 prompts/
-runs/       results, one folder per experiment
-src/        run, evaluate and report code
-viewer/     optional results viewer
+runs/        results, one folder per experiment
+src/         run, evaluate and report code
+viewer/      optional results viewer
 ```
 
 ## Dataset row

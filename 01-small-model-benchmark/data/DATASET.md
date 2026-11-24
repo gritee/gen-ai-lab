@@ -26,7 +26,52 @@ ingredients as a list of `{name, amount, unit, original_text}`, in page order.
 | More than one recipe on the page | 8 dropped |
 | **Kept** | **2,354 rows, 23,746 ingredient lines** |
 
-Dataset hash and counts: `data/manifest.json`.
+### Length filter (`pipeline/filter_long.py`, run after the build)
+
+Rows whose input exceeds 8,192 tokens (Qwen2.5 tokenizer) are removed so every
+row fits an 8k-context model with room for the output: 12 rows, 2,332 → 2,320.
+The removed rows are kept in full in `data/excluded.jsonl`. Rows between 4,096
+and 8,192 tokens are retained. Then rerun `make_manifest.py` (and the split stage).
+
+Dataset hash and counts: `data/dataset.manifest.json`.
+
+## Splits (`pipeline/make_splits.py`)
+
+`data/splits.json` assigns every row to `train` (60%), `dev` (20%) or `test`
+(20%), plus a 100-row `pilot` subset of dev for screening candidate models.
+
+- **train:** fine-tuning, and any few-shot examples in prompts.
+- **dev:** choosing models, prompts, decoding settings and LoRA hyperparameters.
+- **test:** final numbers only. Score each final configuration on it once and
+  never tune against it.
+
+How the split is built and checked:
+
+- **Grouped:** rows from the same site, or copies of the same recipe (same
+  ingredient names, recipes with 4+ ingredients), are always in the same split.
+- **Stratified:** input length and ingredient count are balanced across splits.
+- **Reproducible:** seed 42, recorded in `splits.json` with the sha256 of the
+  `dataset.jsonl` it was built from.
+- **Checked:** `make_manifest.py --splits` verifies the above, fails if a
+  check fails, and writes `data/splits.manifest.json` with a profile per split.
+- Because whole sites stay together, the splits' site mixes differ slightly (the
+  largest site is 4.8% of dev, 2.8% of test and train).
+
+## Files and stages
+
+| Stage | Script | Reads | Writes |
+|---|---|---|---|
+| 0 fetch | `fetch_pages.py` | WDC table | `raw/` |
+| 1 build | `build_dataset.py` | `raw/` | `dataset.jsonl` |
+| 1 filter | `filter_long.py` | `dataset.jsonl` | `dataset.jsonl`, `excluded.jsonl` |
+| 1 describe | `make_manifest.py` | `dataset.jsonl` | `dataset.manifest.json` |
+| 2 split | `make_splits.py` | `dataset.jsonl` | `splits.json` |
+| 2 describe | `make_manifest.py --splits` | `dataset.jsonl`, `splits.json` | `splits.manifest.json` |
+
+Stages 1 filter to 2 describe run with `make` from the experiment folder. Each
+manifest records the hash of what it describes, so a stale one is detectable.
+Cleaning rules use only properties of the rows themselves, never model results
+or split membership.
 
 `input` is the page cleaned in two steps, both in `build_dataset.py`:
 
@@ -67,7 +112,7 @@ that is left to scoring.
 
 - **English-only**, and biased toward whatever sites WDC and the scraper reached.
 - **Input size.** Raw HTML was a median 411,000 characters (about 100,000 tokens),
-  so inputs are cleaned text instead; current sizes are in `data/manifest.json`
+  so inputs are cleaned text instead; current sizes are in `data/dataset.manifest.json`
   (`input_chars`). Count tokens with the target model's tokenizer and decide a
   context budget before running; some pages may still exceed it, and those
   should be counted and reported, not silently truncated.
@@ -79,4 +124,4 @@ that is left to scoring.
 - Pages that publish several recipes, or an ingredient list that differs from the
   page text, are excluded.
 - The row counts above predate the cleaning step and will shift when
-  `build_dataset.py` is rerun; update them and regenerate `manifest.json`.
+  `build_dataset.py` is rerun; update them and regenerate `dataset.manifest.json`.
