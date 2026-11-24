@@ -34,7 +34,10 @@ sampling:
 constrained_decoding: false     # follow-up experiment: on versus off
 
 runner:
-  concurrency: 8        # state this next to every cost figure; cost per request depends on it
+  concurrency: 1        # one request at a time: no queueing, so latency is the model's own, and no
+                        # batching effects from the engine, GPU or model on outputs. Cost per request
+                        # is high at this setting (GPU mostly idle); state the concurrency next to
+                        # every cost figure and sweep it in a follow-up.
   request_timeout_s: 600
 
 # Same vLLM arguments for both models; only the model ID differs.
