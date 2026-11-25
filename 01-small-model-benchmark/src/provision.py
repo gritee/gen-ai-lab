@@ -204,6 +204,8 @@ class VllmServer:
         self.base_url = None
         self.started_at = None      # time.time() when the server reported healthy
         self.price_per_hour = None  # dph actually charged, from the instance record
+        self.gpu_name = None        # which hardware the fallback search actually landed on
+        self.machine_id = None
 
     def __enter__(self):
         try:
@@ -260,6 +262,8 @@ class VllmServer:
                 self.base_url = url
                 self.started_at = time.time()
                 self.price_per_hour = inst.get("dph_total")
+                self.gpu_name = inst.get("gpu_name")
+                self.machine_id = inst.get("machine_id")
                 self.log(f"Healthy at {url} (${self.price_per_hour}/h)")
                 return
             time.sleep(10)

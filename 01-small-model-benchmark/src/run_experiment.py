@@ -2,11 +2,11 @@
 
     python src/run_experiment.py configs/exp01.yaml
     python src/run_experiment.py configs/exp01.yaml --dry-run          # validate, rent nothing
-    python src/run_experiment.py configs/exp01.yaml --only qwen2.5-7b-instruct
-    python src/run_experiment.py configs/exp01.yaml --force            # redo finished models
 
-Finished models (results.json present) are skipped, so a rerun after a failure only pays for
-what is missing. The GPU is released before evaluation, so scoring can never keep it billing.
+One run directory is one complete run. It refuses to start if runs/<experiment> already has
+results: rerunning means deleting it or choosing a new experiment name. Partial reruns are not
+supported on purpose, because they could mix models measured on different machines.
+The GPU is released before evaluation, so scoring can never keep it billing.
 """
 
 import argparse
@@ -64,15 +64,10 @@ def select_rows(cfg):
     return rows
 
 
-def snapshot_config(cfg, config_path, run_dir, force):
-    """Save the exact config text next to the results. Refuse to mix runs of different configs."""
-    run_dir.mkdir(parents=True, exist_ok=True)
-    snap = run_dir / "config.snapshot.yaml"
-    text = Path(config_path).read_text()
-    if snap.exists() and snap.read_text() != text and not force:
-        sys.exit(f"{snap} differs from {config_path}. Use a new experiment name, "
-                 f"or --force to overwrite (this also redoes every model).")
-    snap.write_text(text)
+def start_run_dir(config_path, run_dir):
+    """Create a fresh run directory holding the exact config text that is about to run."""
+    run_dir.mkdir(parents=True)
+    (run_dir / "config.snapshot.yaml").write_text(Path(config_path).read_text())
 
 
 def fetch_metrics(base_url, path):
@@ -98,6 +93,8 @@ def run_model(cfg, model, rows, model_dir):
             "hf_id": model["hf_id"],
             "instance_id": server.instance_id,
             "price_per_hour_usd": server.price_per_hour,
+            "gpu_name": server.gpu_name,
+            "machine_id": server.machine_id,
             "run_wall_s": wall_s,
             "rows": len(rows),
             "concurrency": cfg["runner"]["concurrency"],
@@ -112,40 +109,34 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("config")
     ap.add_argument("--dry-run", action="store_true", help="validate and print the plan; rent nothing")
-    ap.add_argument("--only", action="append", metavar="NAME", help="run only this model (repeatable)")
-    ap.add_argument("--force", action="store_true", help="redo models that already have results")
     args = ap.parse_args()
 
     cfg = load_config(args.config)
     models = cfg["models"]
-    if args.only:
-        unknown = set(args.only) - {m["name"] for m in models}
-        if unknown:
-            sys.exit(f"Unknown model(s): {', '.join(sorted(unknown))}")
-        models = [m for m in models if m["name"] in args.only]
 
     # Everything that can fail cheaply fails here, before any GPU is rented.
     rows = select_rows(cfg)
     for m in models:
         validate_config(cfg["provider"], cfg["vllm"], m["hf_id"])
     run_dir = ROOT / "runs" / cfg["experiment"]
-    todo = [m for m in models if args.force or not (run_dir / m["name"] / "results.json").exists()]
+    if run_dir.exists() and any(run_dir.iterdir()):
+        sys.exit(f"{run_dir} already has results. Delete it or use a new experiment name; "
+                 f"a run is never extended, so every model is measured the same way.")
 
     log(f"{cfg['experiment']}: {len(rows)} rows ({cfg['dataset']['split']}"
         f"{'/' + cfg['dataset']['subset'] if cfg['dataset'].get('subset') else ''}), "
         f"concurrency {cfg['runner']['concurrency']}")
-    log(f"to run: {[m['name'] for m in todo] or 'nothing'}; "
-        f"skipping: {[m['name'] for m in models if m not in todo] or 'nothing'}")
+    log(f"models: {[m['name'] for m in models]}")
     if args.dry_run:
         return 0
 
     stubs = [mod.__name__ for mod in (run, evaluate, report) if not mod.IMPLEMENTED]
-    if stubs and todo:
+    if stubs:
         sys.exit(f"Not renting a GPU: {', '.join(stubs)} not implemented yet (see IMPLEMENTED flag).")
 
-    snapshot_config(cfg, args.config, run_dir, args.force)
+    start_run_dir(args.config, run_dir)
     failures = {}
-    for m in todo:
+    for m in models:
         model_dir = run_dir / m["name"]
         log(f"=== {m['name']} ===")
         try:
