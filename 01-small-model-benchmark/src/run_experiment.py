@@ -84,7 +84,7 @@ def run_model(cfg, model, rows, model_dir, server):
     server.serve(model["hf_id"])
     fetch_metrics(server.base_url, model_dir / "metrics_before.txt")
     t0 = time.time()
-    run.run(rows, server.base_url, model["hf_id"], cfg, model_dir / "outputs.jsonl")
+    run.run(rows, server.base_url, model["hf_id"], cfg, model_dir / "outputs.jsonl", log=log)
     wall_s = time.time() - t0
     fetch_metrics(server.base_url, model_dir / "metrics_after.txt")
     meta = {
@@ -117,6 +117,10 @@ def main():
     # are non-empty) and the source of `rows`.
     rows = select_rows(cfg)
     validate_config(cfg["provider"], cfg["vllm"])
+    try:
+        run.load_prompt(cfg)
+    except ValueError as e:
+        sys.exit(str(e))
     if run_dir.exists() and any(run_dir.iterdir()):
         sys.exit(f"{run_dir} already has results. Delete it or use a new experiment name; "
                  f"a run is never extended, so every model is measured the same way.")
