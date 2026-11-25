@@ -166,6 +166,28 @@ def _healthy(base_url):
         return False
 
 
+def validate_config(provider, vllm, hf_id):
+    """Check the keys this module reads, before anything is rented, so a typo costs nothing.
+
+    Raises ProvisionError listing every problem at once.
+    """
+    problems = []
+    for section, cfg, required in (
+        ("provider", provider, ("offer_id", "search_query", "disk_gb")),
+        ("vllm", vllm, ("image", "args")),
+    ):
+        if not isinstance(cfg, dict):
+            problems.append(f"{section}: expected a mapping, got {type(cfg).__name__}")
+            continue
+        problems += [f"{section}.{k} is missing" for k in required if cfg.get(k) in (None, "")]
+    if isinstance(vllm, dict) and not isinstance(vllm.get("args"), dict):
+        problems.append("vllm.args: expected a mapping of flag name to value")
+    if not hf_id:
+        problems.append("hf_id is empty")
+    if problems:
+        raise ProvisionError("Invalid config: " + "; ".join(problems))
+
+
 class VllmServer:
     """Context manager: rent a GPU, run vLLM with one model, destroy on exit.
 
@@ -175,31 +197,13 @@ class VllmServer:
 
     def __init__(self, provider, vllm, hf_id, health_timeout_s=1200, log=print):
         self.provider, self.vllm, self.hf_id = provider, vllm, hf_id
-        self._validate()   # fail before anything is rented
+        validate_config(provider, vllm, hf_id)   # fail before anything is rented
         self.health_timeout_s = health_timeout_s
         self.log = log
         self.instance_id = None
         self.base_url = None
         self.started_at = None      # time.time() when the server reported healthy
         self.price_per_hour = None  # dph actually charged, from the instance record
-
-    def _validate(self):
-        """Check the config up front, so a typo costs nothing."""
-        problems = []
-        for section, cfg, required in (
-            ("provider", self.provider, ("offer_id", "search_query", "disk_gb")),
-            ("vllm", self.vllm, ("image", "args")),
-        ):
-            if not isinstance(cfg, dict):
-                problems.append(f"{section}: expected a mapping, got {type(cfg).__name__}")
-                continue
-            problems += [f"{section}.{k} is missing" for k in required if cfg.get(k) in (None, "")]
-        if isinstance(self.vllm, dict) and not isinstance(self.vllm.get("args"), dict):
-            problems.append("vllm.args: expected a mapping of flag name to value")
-        if not self.hf_id:
-            problems.append("hf_id is empty")
-        if problems:
-            raise ProvisionError("Invalid config: " + "; ".join(problems))
 
     def __enter__(self):
         try:

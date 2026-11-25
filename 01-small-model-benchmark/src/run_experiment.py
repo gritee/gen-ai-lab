@@ -22,7 +22,7 @@ import yaml
 import evaluate
 import report
 import run
-from provision import ProvisionError, VllmServer
+from provision import ProvisionError, VllmServer, validate_config
 
 ROOT = Path(__file__).resolve().parent.parent
 REQUIRED_KEYS = ("experiment", "dataset", "prompt", "output_schema", "sampling",
@@ -127,7 +127,7 @@ def main():
     # Everything that can fail cheaply fails here, before any GPU is rented.
     rows = select_rows(cfg)
     for m in models:
-        VllmServer(cfg["provider"], cfg["vllm"], m["hf_id"])   # validates config keys
+        validate_config(cfg["provider"], cfg["vllm"], m["hf_id"])
     run_dir = ROOT / "runs" / cfg["experiment"]
     todo = [m for m in models if args.force or not (run_dir / m["name"] / "results.json").exists()]
 
