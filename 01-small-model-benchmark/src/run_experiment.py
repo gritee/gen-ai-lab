@@ -66,7 +66,7 @@ def select_rows(cfg):
 
 def start_run_dir(config_path, run_dir):
     """Create a fresh run directory holding the exact config text that is about to run."""
-    run_dir.mkdir(parents=True)
+    run_dir.mkdir(parents=True, exist_ok=True)   # pre-flight already ensured it is empty or absent
     (run_dir / "config.snapshot.yaml").write_text(Path(config_path).read_text())
 
 
@@ -120,9 +120,10 @@ def main():
     if run_dir.exists() and any(run_dir.iterdir()):
         sys.exit(f"{run_dir} already has results. Delete it or use a new experiment name; "
                  f"a run is never extended, so every model is measured the same way.")
-    stubs = [mod.__name__ for mod in (run, evaluate, report) if not mod.IMPLEMENTED]
-    if stubs:
-        sys.exit(f"Not renting a GPU: {', '.join(stubs)} not implemented yet (see IMPLEMENTED flag).")
+    # Only run.py is guarded: without it a rented GPU would be wasted. evaluate and report work
+    # on saved files after the GPU is released, so if they fail the run's outputs are kept.
+    if not run.IMPLEMENTED:
+        sys.exit("Not renting a GPU: run.py is not implemented yet (see its IMPLEMENTED flag).")
 
     log(f"{cfg['experiment']}: {len(rows)} rows ({cfg['dataset']['split']}), "
         f"concurrency {cfg['runner']['concurrency']}")

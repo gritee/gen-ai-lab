@@ -3,8 +3,6 @@
 PLACEHOLDER: run_experiment.py depends on this interface only.
 """
 
-IMPLEMENTED = False
-
 
 def evaluate(model_dir, cfg):
     """Read <model_dir>/outputs.jsonl and run_meta.json (price, duration), write

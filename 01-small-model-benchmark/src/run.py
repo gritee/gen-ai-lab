@@ -3,7 +3,7 @@
 PLACEHOLDER: run_experiment.py depends on this interface only.
 """
 
-IMPLEMENTED = False  # run_experiment.py refuses to rent a GPU while any stage is False
+IMPLEMENTED = False  # run_experiment.py refuses to rent a GPU while this is False; set True when done
 
 
 def run(rows, base_url, model, cfg, outputs_path):
