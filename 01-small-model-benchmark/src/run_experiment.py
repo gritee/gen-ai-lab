@@ -107,22 +107,24 @@ def main():
 
     cfg = load_config(args.config)
     models = cfg["models"]
+    run_dir = ROOT / "runs" / cfg["experiment"]
 
-    # Everything that can fail cheaply fails here, before any GPU is rented.
+    # Pre-flight: every check that can fail without a GPU runs here, so nothing is rented
+    # until all of them pass. select_rows is both a check (the dataset and split exist and
+    # are non-empty) and the source of `rows`.
     rows = select_rows(cfg)
     for m in models:
         validate_config(cfg["provider"], cfg["vllm"], m["hf_id"])
-    run_dir = ROOT / "runs" / cfg["experiment"]
     if run_dir.exists() and any(run_dir.iterdir()):
         sys.exit(f"{run_dir} already has results. Delete it or use a new experiment name; "
                  f"a run is never extended, so every model is measured the same way.")
+    stubs = [mod.__name__ for mod in (run, evaluate, report) if not mod.IMPLEMENTED]
+    if stubs:
+        sys.exit(f"Not renting a GPU: {', '.join(stubs)} not implemented yet (see IMPLEMENTED flag).")
 
     log(f"{cfg['experiment']}: {len(rows)} rows ({cfg['dataset']['split']}), "
         f"concurrency {cfg['runner']['concurrency']}")
     log(f"models: {[m['name'] for m in models]}")
-    stubs = [mod.__name__ for mod in (run, evaluate, report) if not mod.IMPLEMENTED]
-    if stubs:
-        sys.exit(f"Not renting a GPU: {', '.join(stubs)} not implemented yet (see IMPLEMENTED flag).")
 
     start_run_dir(args.config, run_dir)
     failures = {}
