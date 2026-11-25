@@ -1,0 +1,305 @@
+"""Launch a vLLM pod on Vast.ai, wait for it to be healthy, tear it down.
+
+Standard library only, so it runs without installing anything. Talks to the Vast.ai REST API
+directly with the key from ~/.config/vastai/vast_api_key (or $VAST_API_KEY).
+
+As a library (what run_experiment.py does):
+
+    with Pod(provider_cfg, vllm_cfg, hf_id) as pod:
+        pod.base_url        # http://ip:port, OpenAI API under /v1, metrics at /metrics
+
+The pod is destroyed on exit from the `with` block, including on exceptions and Ctrl-C.
+
+As a CLI, for poking at it by hand:
+
+    python src/provision.py up configs/exp01.yaml Qwen/Qwen2.5-0.5B-Instruct
+    python src/provision.py status
+    python src/provision.py down <instance_id>     # or: down --all
+"""
+
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+API = "https://console.vast.ai/api"
+VLLM_PORT = 8000
+LABEL_PREFIX = "genai-lab-bench"   # lets `down --all` find pods this code made, and nothing else
+
+
+class ProvisionError(RuntimeError):
+    pass
+
+
+def _api_key():
+    key = os.environ.get("VAST_API_KEY")
+    if key:
+        return key.strip()
+    path = Path.home() / ".config" / "vastai" / "vast_api_key"
+    if path.exists():
+        return path.read_text().strip()
+    raise ProvisionError("No Vast.ai API key: set VAST_API_KEY or run `vastai set api-key <key>`.")
+
+
+def _call(method, path, body=None, retries=3):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(
+        API + path,
+        data=data,
+        method=method,
+        headers={"Authorization": f"Bearer {_api_key()}", "Content-Type": "application/json"},
+    )
+    for attempt in range(retries):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                text = resp.read().decode()
+                return json.loads(text) if text else {}
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode(errors="replace")[:500]
+            # 429 and 5xx are worth retrying; anything else is our mistake or a gone offer.
+            if e.code in (429, 500, 502, 503, 504) and attempt < retries - 1:
+                time.sleep(2 ** attempt * 2)
+                continue
+            raise ProvisionError(f"{method} {path} -> HTTP {e.code}: {detail}") from e
+        except (urllib.error.URLError, TimeoutError) as e:
+            if attempt < retries - 1:
+                time.sleep(2 ** attempt * 2)
+                continue
+            raise ProvisionError(f"{method} {path} failed: {e}") from e
+
+
+def _parse_query(query):
+    """'num_gpus=1 gpu_name=RTX_4090 reliability>0.98' -> Vast search body."""
+    ops = [">=", "<=", "!=", "=", ">", "<"]
+    names = {"=": "eq", ">": "gt", "<": "lt", ">=": "gte", "<=": "lte", "!=": "neq"}
+    out = {}
+    for term in query.split():
+        for op in ops:   # two-character operators first
+            if op in term:
+                key, value = term.split(op, 1)
+                break
+        else:
+            raise ProvisionError(f"Bad search term {term!r}")
+        if value.lower() in ("true", "false"):
+            parsed = value.lower() == "true"
+        else:
+            try:
+                parsed = float(value) if "." in value else int(value)
+            except ValueError:
+                parsed = value.replace("_", " ")   # gpu_name=RTX_4090 -> "RTX 4090"
+        out.setdefault(key, {})[names[op]] = parsed
+    return out
+
+
+def search_offers(provider):
+    """Rentable offers matching the config's search_query, cheapest first."""
+    body = _parse_query(provider["search_query"])
+    body.update({"type": "on-demand", "limit": 50, "order": [["dph_total", "asc"]], "allocated_storage": provider["disk_gb"]})
+    return _call("POST", "/v0/bundles/", body).get("offers", [])
+
+
+def _create(offer_id, provider, vllm, hf_id, label):
+    env = {f"-p {VLLM_PORT}:{VLLM_PORT}": "1"}
+    if os.environ.get("HF_TOKEN"):
+        env["HF_TOKEN"] = os.environ["HF_TOKEN"]
+    # With runtype "args" the container starts the image's own entrypoint (the vLLM server)
+    # with these arguments. No custom image, no onstart script.
+    args = ["--model", hf_id, "--port", str(VLLM_PORT), "--host", "0.0.0.0"]
+    for key, value in vllm["args"].items():
+        args += [f"--{key}", str(value)]
+    resp = _call("PUT", f"/v0/asks/{offer_id}/", {
+        "image": vllm["image"],
+        "disk": provider["disk_gb"],
+        "runtype": "args",
+        "args": args,
+        "env": env,
+        "label": label,
+        "cancel_unavail": True,   # fail instead of making a stopped instance if the offer is gone
+    })
+    if not resp.get("success"):
+        raise ProvisionError(f"Create failed: {resp}")
+    return resp["new_contract"]
+
+
+def destroy(instance_id):
+    _call("DELETE", f"/v0/instances/{instance_id}/")
+
+
+def get_instance(instance_id):
+    resp = _call("GET", f"/v0/instances/{instance_id}/?owner=me")
+    inst = resp.get("instances")
+    if isinstance(inst, list):
+        inst = inst[0] if inst else None
+    return inst
+
+
+def list_pods():
+    # The v0 list endpoint is deprecated; v1 is paginated.
+    pods, token = [], None
+    while True:
+        qs = "?limit=25" + (f"&after_token={token}" if token else "")
+        resp = _call("GET", "/v1/instances/" + qs)
+        pods += [i for i in resp.get("instances") or [] if str(i.get("label", "")).startswith(LABEL_PREFIX)]
+        token = resp.get("next_token")
+        if not token:
+            return pods
+
+
+def _endpoint(inst):
+    """Public base URL for the vLLM port, or None until the port mapping exists."""
+    mapping = (inst.get("ports") or {}).get(f"{VLLM_PORT}/tcp")
+    ip = inst.get("public_ipaddr")
+    if not mapping or not ip:
+        return None
+    return f"http://{ip.strip()}:{mapping[0]['HostPort']}"
+
+
+def _healthy(base_url):
+    try:
+        with urllib.request.urlopen(base_url + "/health", timeout=10) as resp:
+            return resp.status == 200
+    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError):
+        return False
+
+
+class Pod:
+    """Context manager: rent a GPU, run vLLM with one model, destroy on exit."""
+
+    def __init__(self, provider, vllm, hf_id, health_timeout_s=1200, log=print):
+        self.provider, self.vllm, self.hf_id = provider, vllm, hf_id
+        self.health_timeout_s = health_timeout_s
+        self.log = log
+        self.instance_id = None
+        self.base_url = None
+        self.started_at = None      # time.time() when the pod reported healthy
+        self.price_per_hour = None  # dph actually charged, from the instance record
+
+    def __enter__(self):
+        try:
+            self._launch()
+            self._wait_healthy()
+        except BaseException:
+            self.close()   # __exit__ is not called if __enter__ raises
+            raise
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def _launch(self):
+        label = f"{LABEL_PREFIX}-{int(time.time())}"
+        candidates = [self.provider["offer_id"]]
+        tried = set()
+        errors = []
+        searched = False
+        while True:
+            offer_id = next((o for o in candidates if o not in tried), None)
+            if offer_id is None:
+                if searched:
+                    raise ProvisionError("No offer could be rented. Errors: " + "; ".join(errors[-3:]))
+                self.log("Configured offer unavailable; searching for a replacement")
+                candidates += [o["id"] for o in search_offers(self.provider)]
+                searched = True
+                continue
+            tried.add(offer_id)
+            try:
+                self.log(f"Renting offer {offer_id}")
+                self.instance_id = _create(offer_id, self.provider, self.vllm, self.hf_id, label)
+                self.log(f"Instance {self.instance_id} created")
+                return
+            except ProvisionError as e:
+                errors.append(str(e))
+                self.log(f"  offer {offer_id} failed: {e}")
+
+    def _wait_healthy(self):
+        deadline = time.time() + self.health_timeout_s
+        last_status = None
+        while time.time() < deadline:
+            inst = get_instance(self.instance_id)
+            if inst is None:
+                raise ProvisionError(f"Instance {self.instance_id} disappeared")
+            status = inst.get("actual_status")
+            if status != last_status:
+                self.log(f"  status: {status}")
+                last_status = status
+            if status in ("exited", "stopped", "offline"):
+                raise ProvisionError(f"Instance went to {status!r}: {inst.get('status_msg')}")
+            url = _endpoint(inst) if status == "running" else None
+            if url and _healthy(url):
+                self.base_url = url
+                self.started_at = time.time()
+                self.price_per_hour = inst.get("dph_total")
+                self.log(f"Healthy at {url} (${self.price_per_hour}/h)")
+                return
+            time.sleep(10)
+        raise ProvisionError(f"Not healthy after {self.health_timeout_s}s (last status {last_status!r})")
+
+    def logs(self):
+        """Request container logs; best effort, for debugging a pod that will not start."""
+        try:
+            return _call("PUT", f"/v0/instances/request_logs/{self.instance_id}/", {"tail": "200"})
+        except ProvisionError as e:
+            return {"error": str(e)}
+
+    def close(self):
+        """Destroy the instance and confirm it is gone. Safe to call twice."""
+        if self.instance_id is None:
+            return
+        iid, self.instance_id = self.instance_id, None
+        last = None
+        for attempt in range(5):
+            try:
+                destroy(iid)
+                if get_instance(iid) is None:
+                    self.log(f"Instance {iid} destroyed")
+                    return
+            except ProvisionError as e:
+                last = e
+            time.sleep(3)
+        # Billing continues for a pod left running. Make the failure impossible to miss.
+        print(f"!!! COULD NOT CONFIRM TEARDOWN OF INSTANCE {iid} ({last}). "
+              f"Destroy it by hand: vastai destroy instance {iid}", file=sys.stderr)
+
+
+def _cli():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    up = sub.add_parser("up", help="launch, wait for health, print URL, then wait for Enter and tear down")
+    up.add_argument("config")
+    up.add_argument("hf_id")
+    sub.add_parser("status", help="list pods made by this code")
+    down = sub.add_parser("down", help="destroy a pod")
+    down.add_argument("instance_id", nargs="?")
+    down.add_argument("--all", action="store_true")
+    args = ap.parse_args()
+
+    if args.cmd == "up":
+        import yaml  # only the CLI needs it
+        cfg = yaml.safe_load(Path(args.config).read_text())
+        with Pod(cfg["provider"], cfg["vllm"], args.hf_id) as pod:
+            print(f"\nReady: {pod.base_url}/v1   (instance {pod.instance_id})")
+            input("Press Enter to tear down...")
+    elif args.cmd == "status":
+        pods = list_pods()
+        for i in pods:
+            print(i["id"], i.get("actual_status"), i.get("public_ipaddr"), f"${i.get('dph_total')}/h", i.get("label"))
+        if not pods:
+            print("No pods running.")
+    elif args.cmd == "down":
+        ids = [i["id"] for i in list_pods()] if args.all else [args.instance_id]
+        if not args.all and not args.instance_id:
+            ap.error("give an instance id or --all")
+        for iid in ids:
+            destroy(iid)
+            print(f"Destroyed {iid}")
+
+
+if __name__ == "__main__":
+    try:
+        _cli()
+    except ProvisionError as e:
+        sys.exit(f"error: {e}")
