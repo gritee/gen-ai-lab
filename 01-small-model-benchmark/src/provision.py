@@ -330,11 +330,25 @@ class VllmServer:
                 # `[v]llm` keeps the pattern from matching this very command line.
                 alive = self._ssh('pgrep -f "[v]llm serve" > /dev/null')
                 if alive.returncode == 1:   # 255 would be an SSH hiccup, not a dead server
-                    tail = self._ssh(f"tail -n 40 {VLLM_LOG}").stdout
-                    raise ProvisionError(f"vLLM exited while loading {hf_id}:\n{tail}")
+                    raise ProvisionError(f"vLLM exited while loading {hf_id}:\n{self._log_excerpt()}")
             time.sleep(5)
-        tail = self._ssh(f"tail -n 40 {VLLM_LOG}").stdout
-        raise ProvisionError(f"{hf_id} not healthy after {self.model_timeout_s}s:\n{tail}")
+        raise ProvisionError(f"{hf_id} not healthy after {self.model_timeout_s}s:\n{self._log_excerpt()}")
+
+    def _log_excerpt(self):
+        """Short diagnosis for an error message. A vLLM crash often ends in a generic traceback
+        whose real cause (CUDA, memory, driver) is logged much earlier, so show both."""
+        # Case-sensitive "SomeError:" finds the exception line, not the INFO/ERROR log prefixes;
+        # cut keeps vLLM's very long config lines out of the message.
+        first = self._ssh(f'grep -n -m 4 -E "[A-Za-z]+(Error|Exception):" {VLLM_LOG} | cut -c1-300').stdout.strip()
+        tail = self._ssh(f"tail -n 8 {VLLM_LOG}").stdout.strip()
+        return f"first error lines:\n{first or '(none)'}\nlast lines:\n{tail}"
+
+    def save_log(self, path):
+        """Copy the vLLM log of the current or last model to `path`. Best effort: never raises."""
+        r = self._ssh(f"cat {VLLM_LOG}", timeout=60)
+        if r.returncode == 0:
+            Path(path).write_text(r.stdout)
+        return r.returncode == 0
 
     def _stop_model(self):
         """Kill vLLM and wait until the GPU memory is actually free for the next model."""

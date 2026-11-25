@@ -81,12 +81,17 @@ def run_model(cfg, model, rows, model_dir, server):
     Writes outputs, metrics snapshots and run_meta.json into model_dir. Raises on failure.
     """
     model_dir.mkdir(parents=True, exist_ok=True)
-    server.serve(model["hf_id"])
-    fetch_metrics(server.base_url, model_dir / "metrics_before.txt")
-    t0 = time.time()
-    run.run(rows, server.base_url, model["hf_id"], cfg, model_dir / "outputs.jsonl", log=log)
-    wall_s = time.time() - t0
-    fetch_metrics(server.base_url, model_dir / "metrics_after.txt")
+    try:
+        server.serve(model["hf_id"])
+        fetch_metrics(server.base_url, model_dir / "metrics_before.txt")
+        t0 = time.time()
+        run.run(rows, server.base_url, model["hf_id"], cfg, model_dir / "outputs.jsonl", log=log)
+        wall_s = time.time() - t0
+        fetch_metrics(server.base_url, model_dir / "metrics_after.txt")
+    finally:
+        # The full vLLM log is kept for every model, failed or not: it is the only place a
+        # startup crash's root cause appears, and the machine is destroyed afterwards.
+        server.save_log(model_dir / "vllm.log")
     meta = {
         "model": model["name"],
         "hf_id": model["hf_id"],

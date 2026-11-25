@@ -66,4 +66,4 @@ provider:
   region: unknown               # fill in from `vastai search offers --raw`
   disk_gb: 64
   ssh_key_file: ~/.ssh/vast_ai   # registered with your Vast account; see README.md
-  search_query: "num_gpus=1 gpu_name=RTX_4090 reliability>0.98 rentable=true verified=true"
+  search_query: "num_gpus=1 gpu_name=RTX_4090 reliability>0.98 rentable=true verified=true cuda_max_good>=13.0"
