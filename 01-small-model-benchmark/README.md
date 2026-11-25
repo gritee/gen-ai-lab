@@ -17,6 +17,19 @@ src/         run, evaluate and report code
 viewer/      optional results viewer
 ```
 
+## One-time GPU setup (Vast.ai)
+
+`src/provision.py` starts each model by logging in to the rented machine over SSH, so it needs
+an SSH key registered with your Vast account:
+
+```sh
+ssh-keygen -t ed25519 -f ~/.ssh/vast_ai -N ""
+vastai create ssh-key "$(cat ~/.ssh/vast_ai.pub)"
+```
+
+`provider.ssh_key_file` in the config points at the private key. The Vast API key is read from
+`~/.config/vastai/vast_api_key` (or `$VAST_API_KEY`).
+
 ## Dataset row
 
 Each line of `dataset.jsonl` is one JSON object, shown here pretty-printed:

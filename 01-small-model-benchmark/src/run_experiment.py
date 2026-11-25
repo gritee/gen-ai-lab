@@ -1,10 +1,12 @@
-"""Entry point. For each model: provision -> run -> teardown. Then evaluate each, then report.
+"""Entry point. Rent one GPU, serve and run each model on it in turn, release the GPU. Then
+evaluate each model, then report.
 
     python src/run_experiment.py configs/exp01.yaml
 
 One run directory is one complete run. It refuses to start if runs/<experiment> already has
 results: rerunning means deleting it or choosing a new experiment name. Partial reruns are not
-supported on purpose, because they could mix models measured on different machines.
+supported on purpose, because they could mix models measured on different machines. Within a
+run, one rented GPU serves every model, so the comparison is on identical hardware.
 The GPU is released before evaluation, so scoring can never keep it billing.
 """
 
@@ -37,6 +39,9 @@ def load_config(path):
     missing = [k for k in REQUIRED_KEYS if k not in cfg]
     if missing:
         sys.exit(f"Config is missing top-level keys: {', '.join(missing)}")
+    bad = [m for m in cfg["models"] if not m.get("name") or not m.get("hf_id")]
+    if bad:
+        sys.exit(f"Every model needs a name and an hf_id: {bad}")
     names = [m["name"] for m in cfg["models"]]
     if len(set(names)) != len(names):
         sys.exit("Model names must be unique: they are used as directory names.")
@@ -70,32 +75,30 @@ def fetch_metrics(base_url, path):
         path.write_bytes(resp.read())
 
 
-def run_model(cfg, model, rows, model_dir):
-    """Provision, run, tear down. Returns metadata about the run. Raises on failure.
+def run_model(cfg, model, rows, model_dir, server):
+    """Serve one model on the already-rented GPU and send the dataset to it.
 
-    The server is destroyed when the `with` block exits, whatever happens inside it.
+    Writes outputs, metrics snapshots and run_meta.json into model_dir. Raises on failure.
     """
     model_dir.mkdir(parents=True, exist_ok=True)
-    server = VllmServer(cfg["provider"], cfg["vllm"], model["hf_id"])
-    with server:
-        fetch_metrics(server.base_url, model_dir / "metrics_before.txt")
-        t0 = time.time()
-        run.run(rows, server.base_url, model["hf_id"], cfg, model_dir / "outputs.jsonl")
-        wall_s = time.time() - t0
-        fetch_metrics(server.base_url, model_dir / "metrics_after.txt")
-        meta = {
-            "model": model["name"],
-            "hf_id": model["hf_id"],
-            "instance_id": server.instance_id,
-            "price_per_hour_usd": server.price_per_hour,
-            "gpu_name": server.gpu_name,
-            "machine_id": server.machine_id,
-            "run_wall_s": wall_s,
-            "rows": len(rows),
-            "concurrency": cfg["runner"]["concurrency"],
-            "finished_at": datetime.now(timezone.utc).isoformat(),
-        }
-    # Server is gone here. Written after teardown so a crash above leaves no half-finished meta.
+    server.serve(model["hf_id"])
+    fetch_metrics(server.base_url, model_dir / "metrics_before.txt")
+    t0 = time.time()
+    run.run(rows, server.base_url, model["hf_id"], cfg, model_dir / "outputs.jsonl")
+    wall_s = time.time() - t0
+    fetch_metrics(server.base_url, model_dir / "metrics_after.txt")
+    meta = {
+        "model": model["name"],
+        "hf_id": model["hf_id"],
+        "instance_id": server.instance_id,
+        "price_per_hour_usd": server.price_per_hour,
+        "gpu_name": server.gpu_name,
+        "machine_id": server.machine_id,
+        "run_wall_s": wall_s,
+        "rows": len(rows),
+        "concurrency": cfg["runner"]["concurrency"],
+        "finished_at": datetime.now(timezone.utc).isoformat(),
+    }
     (model_dir / "run_meta.json").write_text(json.dumps(meta, indent=2))
     return meta
 
@@ -113,8 +116,7 @@ def main():
     # until all of them pass. select_rows is both a check (the dataset and split exist and
     # are non-empty) and the source of `rows`.
     rows = select_rows(cfg)
-    for m in models:
-        validate_config(cfg["provider"], cfg["vllm"], m["hf_id"])
+    validate_config(cfg["provider"], cfg["vllm"])
     if run_dir.exists() and any(run_dir.iterdir()):
         sys.exit(f"{run_dir} already has results. Delete it or use a new experiment name; "
                  f"a run is never extended, so every model is measured the same way.")
@@ -129,22 +131,26 @@ def main():
     start_run_dir(args.config, run_dir)
     failures = {}
 
-    # Phase 1: GPU work. Each model is rented, run and destroyed before the next starts.
+    # Phase 1: GPU work. Rent one GPU, serve each model on it in turn and run the dataset,
+    # then destroy the GPU. The `with` destroys it on any exit, including errors and Ctrl-C.
     ran = []
-    for m in models:
-        log(f"=== {m['name']} ===")
-        try:
-            meta = run_model(cfg, m, rows, run_dir / m["name"])
-        except KeyboardInterrupt:
-            log("interrupted; GPU released")   # run_model's `with` already tore it down
-            return 130
-        except Exception as e:
-            # One model failing should not stop the others.
-            failures[m["name"]] = f"{type(e).__name__}: {e}"
-            log(f"FAILED {m['name']}: {failures[m['name']]}")
-            continue
-        ran.append(m)
-        log(f"run finished in {meta['run_wall_s']:.0f}s; GPU released")
+    try:
+        with VllmServer(cfg["provider"], cfg["vllm"], log=log) as server:
+            for m in models:
+                log(f"=== {m['name']} ===")
+                try:
+                    meta = run_model(cfg, m, rows, run_dir / m["name"], server)
+                except Exception as e:
+                    # One model failing should not stop the others.
+                    failures[m["name"]] = f"{type(e).__name__}: {e}"
+                    log(f"FAILED {m['name']}: {failures[m['name']]}")
+                    continue
+                ran.append(m)
+                log(f"run finished in {meta['run_wall_s']:.0f}s")
+    except KeyboardInterrupt:
+        log("interrupted; GPU released")
+        return 130
+    log("GPU released")
 
     # Phase 2: scoring. Files only, no GPU. A bug here costs nothing to fix: the outputs are on
     # disk, so rerun evaluate.py and report.py by hand.

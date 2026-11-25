@@ -39,7 +39,8 @@ runner:
                         # every cost figure and sweep it in a follow-up.
   request_timeout_s: 600
 
-# Same vLLM arguments for both models; only the model ID differs.
+# One rented GPU serves both models in turn (provision.py), with the same vLLM arguments;
+# only the model ID differs.
 # Inputs go up to 8,192 tokens (Qwen2.5 tokenizer), so 16384 leaves room for the
 # prompt and output. Keep dtype bfloat16 (no quantization) for this experiment.
 vllm:
@@ -64,4 +65,5 @@ provider:
   price_per_hour_usd: 0.3931    # dph from the offer; price at rental time may differ
   region: unknown               # fill in from `vastai search offers --raw`
   disk_gb: 64
+  ssh_key_file: ~/.ssh/vast_ai   # registered with your Vast account; see README.md
   search_query: "num_gpus=1 gpu_name=RTX_4090 reliability>0.98 rentable=true verified=true"
