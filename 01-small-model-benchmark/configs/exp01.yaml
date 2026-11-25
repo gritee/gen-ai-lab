@@ -7,7 +7,6 @@ dataset:
   path: data/dataset.jsonl
   splits_path: data/splits.json
   split: dev            # dev while building and checking the pipeline. test only for final numbers, once.
-  subset: null          # set to "pilot" (100 rows of dev) for smoke runs
 
 prompt:
   base_file: prompts/base.txt   # system message; the user message is the cleaned page text

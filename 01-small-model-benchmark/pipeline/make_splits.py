@@ -2,7 +2,7 @@
 """Assign every row of data/dataset.jsonl to train, dev or test.
 
 Writes data/splits.json: id -> split, the seed, the hash of the dataset it was built
-from, and a pilot subset of dev for quick screening of candidate models.
+from.
 Test is for final numbers only: score each final configuration on it once.
 
 The split is stratified (input length and ingredient count are balanced across
@@ -16,7 +16,6 @@ Needs numpy and scikit-learn (see requirements.txt).
 import argparse
 import hashlib
 import json
-import random
 from pathlib import Path
 
 import numpy as np
@@ -42,7 +41,6 @@ def main():
     ap.add_argument("--folds", default="train=3,dev=1,test=1",
                     help="split the data into this many equal-ish folds and give each split "
                          "its share (default: 60%% train, 20%% dev, 20%% test)")
-    ap.add_argument("--pilot", type=int, default=100, help="rows of dev in the pilot subset")
     args = ap.parse_args()
 
     path = DATA / "dataset.jsonl"
@@ -65,15 +63,13 @@ def main():
     for fold, (_, idx) in enumerate(folds.split(np.zeros(len(rows)), strata, groups)):
         for i in idx:
             splits[str(rows[i]["id"])] = owners[fold]
-    dev_ids = sorted(int(i) for i, name in splits.items() if name == "dev")
-    pilot = sorted(random.Random(args.seed).sample(dev_ids, min(args.pilot, len(dev_ids))))
 
     out = {"seed": args.seed, "folds": shares, "dataset_sha256": sha256,
            "stratified_by": {"input_chars_cuts": CHAR_CUTS, "ingredient_cuts": INGREDIENT_CUTS},
-           "splits": splits, "pilot": pilot}
+           "splits": splits}
     (DATA / "splits.json").write_text(json.dumps(out) + "\n")
     counts = {name: sum(1 for s in splits.values() if s == name) for name in shares}
-    print(f"seed {args.seed}: {counts}, pilot {len(pilot)}, groups {len(set(groups.tolist()))}")
+    print(f"seed {args.seed}: {counts}, groups {len(set(groups.tolist()))}")
 
 
 if __name__ == "__main__":

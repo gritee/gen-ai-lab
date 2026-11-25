@@ -44,14 +44,10 @@ def load_config(path):
 
 
 def select_rows(cfg):
-    """Dataset rows for the configured split (and optional subset such as 'pilot')."""
+    """Dataset rows for the configured split."""
     d = cfg["dataset"]
     splits = json.loads((ROOT / d["splits_path"]).read_text())
     ids = {int(i) for i, split in splits["splits"].items() if split == d["split"]}
-    if d.get("subset"):
-        if d["subset"] not in splits:
-            sys.exit(f"Subset {d['subset']!r} not found in {d['splits_path']}")
-        ids &= set(splits[d["subset"]])
     rows = []
     with open(ROOT / d["path"]) as f:
         for line in f:
@@ -59,7 +55,7 @@ def select_rows(cfg):
             if row["id"] in ids:
                 rows.append(row)
     if not rows:
-        sys.exit("No dataset rows selected: check dataset.split / subset in the config.")
+        sys.exit("No dataset rows selected: check dataset.split in the config.")
     return rows
 
 
@@ -121,8 +117,7 @@ def main():
         sys.exit(f"{run_dir} already has results. Delete it or use a new experiment name; "
                  f"a run is never extended, so every model is measured the same way.")
 
-    log(f"{cfg['experiment']}: {len(rows)} rows ({cfg['dataset']['split']}"
-        f"{'/' + cfg['dataset']['subset'] if cfg['dataset'].get('subset') else ''}), "
+    log(f"{cfg['experiment']}: {len(rows)} rows ({cfg['dataset']['split']}), "
         f"concurrency {cfg['runner']['concurrency']}")
     log(f"models: {[m['name'] for m in models]}")
     stubs = [mod.__name__ for mod in (run, evaluate, report) if not mod.IMPLEMENTED]

@@ -38,7 +38,7 @@ Dataset hash and counts: `data/dataset.manifest.json`.
 ## Splits (`pipeline/make_splits.py`)
 
 `data/splits.json` assigns every row to `train` (60%), `dev` (20%) or `test`
-(20%), plus a 100-row `pilot` subset of dev for screening candidate models.
+(20%).
 
 - **train:** fine-tuning, and any few-shot examples in prompts.
 - **dev:** choosing models, prompts, decoding settings and LoRA hyperparameters.
