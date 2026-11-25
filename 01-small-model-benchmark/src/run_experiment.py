@@ -1,7 +1,6 @@
 """Entry point: provision -> run -> evaluate -> teardown, for each model, then report.
 
     python src/run_experiment.py configs/exp01.yaml
-    python src/run_experiment.py configs/exp01.yaml --dry-run          # validate, rent nothing
 
 One run directory is one complete run. It refuses to start if runs/<experiment> already has
 results: rerunning means deleting it or choosing a new experiment name. Partial reruns are not
@@ -108,7 +107,6 @@ def run_model(cfg, model, rows, model_dir):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("config")
-    ap.add_argument("--dry-run", action="store_true", help="validate and print the plan; rent nothing")
     args = ap.parse_args()
 
     cfg = load_config(args.config)
@@ -127,9 +125,6 @@ def main():
         f"{'/' + cfg['dataset']['subset'] if cfg['dataset'].get('subset') else ''}), "
         f"concurrency {cfg['runner']['concurrency']}")
     log(f"models: {[m['name'] for m in models]}")
-    if args.dry_run:
-        return 0
-
     stubs = [mod.__name__ for mod in (run, evaluate, report) if not mod.IMPLEMENTED]
     if stubs:
         sys.exit(f"Not renting a GPU: {', '.join(stubs)} not implemented yet (see IMPLEMENTED flag).")
