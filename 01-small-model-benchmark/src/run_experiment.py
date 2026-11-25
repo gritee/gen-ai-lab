@@ -1,4 +1,4 @@
-"""Entry point: provision -> run -> evaluate -> teardown, for each model, then report.
+"""Entry point. For each model: provision -> run -> teardown. Then evaluate each, then report.
 
     python src/run_experiment.py configs/exp01.yaml
 
@@ -128,26 +128,37 @@ def main():
 
     start_run_dir(args.config, run_dir)
     failures = {}
+
+    # Phase 1: GPU work. Each model is rented, run and destroyed before the next starts.
+    ran = []
     for m in models:
-        model_dir = run_dir / m["name"]
         log(f"=== {m['name']} ===")
         try:
-            meta = run_model(cfg, m, rows, model_dir)
-            log(f"run finished in {meta['run_wall_s']:.0f}s; GPU released; evaluating")
-            evaluate.evaluate(model_dir, cfg)
-        except (Exception, KeyboardInterrupt) as e:
-            # Teardown already happened in run_model's `with`. One model failing should not
-            # stop the others, but Ctrl-C should stop everything.
-            if isinstance(e, KeyboardInterrupt):
-                log("interrupted; GPU released")
-                return 130
+            meta = run_model(cfg, m, rows, run_dir / m["name"])
+        except KeyboardInterrupt:
+            log("interrupted; GPU released")   # run_model's `with` already tore it down
+            return 130
+        except Exception as e:
+            # One model failing should not stop the others.
             failures[m["name"]] = f"{type(e).__name__}: {e}"
             log(f"FAILED {m['name']}: {failures[m['name']]}")
+            continue
+        ran.append(m)
+        log(f"run finished in {meta['run_wall_s']:.0f}s; GPU released")
 
-    try:
-        report.report(run_dir, cfg)
-    except Exception as e:
-        failures["report"] = f"{type(e).__name__}: {e}"
+    # Phase 2: scoring. Files only, no GPU. A bug here costs nothing to fix: the outputs are on
+    # disk, so rerun evaluate.py and report.py by hand.
+    for m in ran:
+        log(f"evaluating {m['name']}")
+        try:
+            evaluate.evaluate(run_dir / m["name"], cfg)
+        except Exception as e:
+            failures[f"evaluate {m['name']}"] = f"{type(e).__name__}: {e}"
+    if ran:
+        try:
+            report.report(run_dir, cfg)
+        except Exception as e:
+            failures["report"] = f"{type(e).__name__}: {e}"
     if failures:
         log("failures: " + json.dumps(failures, indent=2))
         return 1
