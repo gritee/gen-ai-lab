@@ -1,14 +1,14 @@
-"""Launch a vLLM pod on Vast.ai, wait for it to be healthy, tear it down.
+"""Launch a vLLM server on a rented Vast.ai GPU, wait for it to be healthy, tear it down.
 
 Standard library only, so it runs without installing anything. Talks to the Vast.ai REST API
 directly with the key from ~/.config/vastai/vast_api_key (or $VAST_API_KEY).
 
 As a library (what run_experiment.py does):
 
-    with Pod(provider_cfg, vllm_cfg, hf_id) as pod:
-        pod.base_url        # http://ip:port, OpenAI API under /v1, metrics at /metrics
+    with VllmServer(provider_cfg, vllm_cfg, hf_id) as server:
+        server.base_url       # http://ip:port, OpenAI API under /v1, metrics at /metrics
 
-The pod is destroyed on exit from the `with` block, including on exceptions and Ctrl-C.
+The rented machine is destroyed on exit from the `with` block, including on exceptions and Ctrl-C.
 
 As a CLI, for poking at it by hand:
 
@@ -28,7 +28,7 @@ from pathlib import Path
 
 API = "https://console.vast.ai/api"
 VLLM_PORT = 8000
-LABEL_PREFIX = "genai-lab-bench"   # lets `down --all` find pods this code made, and nothing else
+LABEL_PREFIX = "genai-lab-bench"   # lets `down --all` find machines this code made, and nothing else
 
 
 class ProvisionError(RuntimeError):
@@ -137,16 +137,16 @@ def get_instance(instance_id):
     return inst
 
 
-def list_pods():
+def list_instances():
     # The v0 list endpoint is deprecated; v1 is paginated.
-    pods, token = [], None
+    instances, token = [], None
     while True:
         qs = "?limit=25" + (f"&after_token={token}" if token else "")
         resp = _call("GET", "/v1/instances/" + qs)
-        pods += [i for i in resp.get("instances") or [] if str(i.get("label", "")).startswith(LABEL_PREFIX)]
+        instances += [i for i in resp.get("instances") or [] if str(i.get("label", "")).startswith(LABEL_PREFIX)]
         token = resp.get("next_token")
         if not token:
-            return pods
+            return instances
 
 
 def _endpoint(inst):
@@ -166,17 +166,40 @@ def _healthy(base_url):
         return False
 
 
-class Pod:
-    """Context manager: rent a GPU, run vLLM with one model, destroy on exit."""
+class VllmServer:
+    """Context manager: rent a GPU, run vLLM with one model, destroy on exit.
+
+    The server is what callers use (base_url), but it runs on a rented machine that bills
+    by the hour until closed. Always use it in a `with` block.
+    """
 
     def __init__(self, provider, vllm, hf_id, health_timeout_s=1200, log=print):
         self.provider, self.vllm, self.hf_id = provider, vllm, hf_id
+        self._validate()   # fail before anything is rented
         self.health_timeout_s = health_timeout_s
         self.log = log
         self.instance_id = None
         self.base_url = None
-        self.started_at = None      # time.time() when the pod reported healthy
+        self.started_at = None      # time.time() when the server reported healthy
         self.price_per_hour = None  # dph actually charged, from the instance record
+
+    def _validate(self):
+        """Check the config up front, so a typo costs nothing."""
+        problems = []
+        for section, cfg, required in (
+            ("provider", self.provider, ("offer_id", "search_query", "disk_gb")),
+            ("vllm", self.vllm, ("image", "args")),
+        ):
+            if not isinstance(cfg, dict):
+                problems.append(f"{section}: expected a mapping, got {type(cfg).__name__}")
+                continue
+            problems += [f"{section}.{k} is missing" for k in required if cfg.get(k) in (None, "")]
+        if isinstance(self.vllm, dict) and not isinstance(self.vllm.get("args"), dict):
+            problems.append("vllm.args: expected a mapping of flag name to value")
+        if not self.hf_id:
+            problems.append("hf_id is empty")
+        if problems:
+            raise ProvisionError("Invalid config: " + "; ".join(problems))
 
     def __enter__(self):
         try:
@@ -239,7 +262,7 @@ class Pod:
         raise ProvisionError(f"Not healthy after {self.health_timeout_s}s (last status {last_status!r})")
 
     def logs(self):
-        """Request container logs; best effort, for debugging a pod that will not start."""
+        """Request container logs; best effort, for debugging a server that will not start."""
         try:
             return _call("PUT", f"/v0/instances/request_logs/{self.instance_id}/", {"tail": "200"})
         except ProvisionError as e:
@@ -260,7 +283,7 @@ class Pod:
             except ProvisionError as e:
                 last = e
             time.sleep(3)
-        # Billing continues for a pod left running. Make the failure impossible to miss.
+        # Billing continues for a machine left running. Make the failure impossible to miss.
         print(f"!!! COULD NOT CONFIRM TEARDOWN OF INSTANCE {iid} ({last}). "
               f"Destroy it by hand: vastai destroy instance {iid}", file=sys.stderr)
 
@@ -271,8 +294,8 @@ def _cli():
     up = sub.add_parser("up", help="launch, wait for health, print URL, then wait for Enter and tear down")
     up.add_argument("config")
     up.add_argument("hf_id")
-    sub.add_parser("status", help="list pods made by this code")
-    down = sub.add_parser("down", help="destroy a pod")
+    sub.add_parser("status", help="list instances made by this code")
+    down = sub.add_parser("down", help="destroy an instance")
     down.add_argument("instance_id", nargs="?")
     down.add_argument("--all", action="store_true")
     args = ap.parse_args()
@@ -280,17 +303,17 @@ def _cli():
     if args.cmd == "up":
         import yaml  # only the CLI needs it
         cfg = yaml.safe_load(Path(args.config).read_text())
-        with Pod(cfg["provider"], cfg["vllm"], args.hf_id) as pod:
-            print(f"\nReady: {pod.base_url}/v1   (instance {pod.instance_id})")
+        with VllmServer(cfg["provider"], cfg["vllm"], args.hf_id) as server:
+            print(f"\nReady: {server.base_url}/v1   (instance {server.instance_id})")
             input("Press Enter to tear down...")
     elif args.cmd == "status":
-        pods = list_pods()
-        for i in pods:
+        found = list_instances()
+        for i in found:
             print(i["id"], i.get("actual_status"), i.get("public_ipaddr"), f"${i.get('dph_total')}/h", i.get("label"))
-        if not pods:
-            print("No pods running.")
+        if not found:
+            print("No instances running.")
     elif args.cmd == "down":
-        ids = [i["id"] for i in list_pods()] if args.all else [args.instance_id]
+        ids = [i["id"] for i in list_instances()] if args.all else [args.instance_id]
         if not args.all and not args.instance_id:
             ap.error("give an instance id or --all")
         for iid in ids:
