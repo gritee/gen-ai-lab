@@ -44,7 +44,8 @@ If the accuracy gap between the two models is inside the confidence intervals, t
     dataset.jsonl         id, input (cleaned page text), expected (ingredient list) per line
     DATASET.md            how it was built, what the labels mean
   prompts/
-    base.txt
+    base_v1.txt           system prompts are versioned: a new file per change, never edited
+    base_v2.txt           after use. Each config names the one it uses.
   src/
     provision.py          rent one GPU, serve each model on it with vLLM, tear down
     run.py                send dataset to an endpoint, write raw outputs
@@ -58,7 +59,8 @@ If the accuracy gap between the two models is inside the confidence intervals, t
         outputs.jsonl     one line per request
         metrics_before.txt
         metrics_after.txt
-        results.json
+        results.json      metrics with 95% intervals, failure counts, latency, cost
+        per_row.jsonl     one line per recipe, for paired comparisons in report.py
       summary.md
   viewer/                 optional, last: HTML page to browse results
 ```
@@ -122,7 +124,7 @@ Scored separately, not as one number:
 
 - **Schema-valid rate:** does the output parse and match the schema?
 - **Per-field accuracy:** which fields are right and wrong?
-- **Exact match:** is the whole object correct?
+- **Exact match:** is the whole object correct (name, amount and unit)? `original_text` is only a join key for pairing predicted and expected lines, never scored; see `data/DATASET.md`.
 
 Also:
 

@@ -1,64 +1,64 @@
 {
   "file": "data/splits.json",
-  "sha256": "c69057b79b4938a87b6367952664aaf5699f5cf56e1ebb706041bb1468e72b9b",
-  "dataset_sha256": "36ec008d5d49fc1c923b787533ec719c0b2889b036fc6f51d85772c04c3d2a38",
+  "sha256": "599e5a0390a4c0a3fda7fc43002532b55fc17f5298d6e77a9a37da7422d11143",
+  "dataset_sha256": "e5b9a6fa85a47fdd773b58c984e483af7c63cee92cc061520ea802228c4f8ad2",
   "seed": 42,
   "checks_passed": [
     "dataset hash matches",
     "every row in exactly one split",
     "no site or copied recipe in more than one split"
   ],
-  "groups": 1539,
+  "groups": 1540,
   "splits": {
     "dev": {
-      "rows": 463,
-      "ingredient_lines": 4669,
-      "unit_rate": 0.77,
+      "rows": 465,
+      "ingredient_lines": 4667,
+      "unit_rate": 0.7667,
       "input_chars": {
-        "min": 383,
-        "median": 7437,
-        "p90": 13102,
-        "p99": 22805,
-        "max": 24908
+        "min": 510,
+        "median": 7332,
+        "p90": 13543,
+        "p99": 21302,
+        "max": 30073
       },
       "ingredients_per_recipe": {
         "median": 10,
-        "max": 40
+        "max": 30
       },
-      "domains": 308,
-      "top_domain_share": 0.0475
+      "domains": 309,
+      "top_domain_share": 0.0473
     },
     "test": {
       "rows": 464,
-      "ingredient_lines": 4749,
-      "unit_rate": 0.7597,
+      "ingredient_lines": 4708,
+      "unit_rate": 0.77,
       "input_chars": {
-        "min": 700,
-        "median": 6895,
-        "p90": 14038,
-        "p99": 20790,
-        "max": 23853
+        "min": 660,
+        "median": 6874,
+        "p90": 12931,
+        "p99": 22370,
+        "max": 30640
       },
       "ingredients_per_recipe": {
         "median": 9.0,
-        "max": 33
+        "max": 36
       },
       "domains": 310,
       "top_domain_share": 0.028
     },
     "train": {
-      "rows": 1393,
-      "ingredient_lines": 14034,
-      "unit_rate": 0.7782,
+      "rows": 1392,
+      "ingredient_lines": 14102,
+      "unit_rate": 0.7758,
       "input_chars": {
-        "min": 449,
-        "median": 7107,
-        "p90": 13350,
-        "p99": 24389,
-        "max": 30956
+        "min": 361,
+        "median": 7030,
+        "p90": 13318,
+        "p99": 24111,
+        "max": 36453
       },
       "ingredients_per_recipe": {
-        "median": 9,
+        "median": 9.0,
         "max": 45
       },
       "domains": 921,

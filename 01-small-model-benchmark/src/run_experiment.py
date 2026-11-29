@@ -64,10 +64,12 @@ def select_rows(cfg):
     return rows
 
 
-def start_run_dir(config_path, run_dir):
-    """Create a fresh run directory holding the exact config text that is about to run."""
+def start_run_dir(config_path, run_dir, cfg):
+    """Create a fresh run directory holding the exact config and prompt text about to run.
+    The config only names the prompt file; the copy keeps the run reproducible if it changes."""
     run_dir.mkdir(parents=True, exist_ok=True)   # pre-flight already ensured it is empty or absent
     (run_dir / "config.snapshot.yaml").write_text(Path(config_path).read_text())
+    (run_dir / "prompt.snapshot.txt").write_text(run.load_prompt(cfg))
 
 
 def fetch_metrics(base_url, path):
@@ -138,7 +140,7 @@ def main():
         f"concurrency {cfg['runner']['concurrency']}")
     log(f"models: {[m['name'] for m in models]}")
 
-    start_run_dir(args.config, run_dir)
+    start_run_dir(args.config, run_dir, cfg)
     failures = {}
 
     # Phase 1: GPU work. Rent one GPU, serve each model on it in turn and run the dataset,

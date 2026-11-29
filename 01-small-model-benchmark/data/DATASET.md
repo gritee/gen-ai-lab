@@ -19,17 +19,17 @@ ingredients as a list of `{name, amount, unit, original_text}`, in page order.
 | Step | Result |
 |---|---|
 | WDC rows fetched | 6,172 pages saved |
-| No schema.org Recipe JSON-LD on the page | 670 dropped |
-| Not English (`inLanguage`, else `langdetect` on the ingredient lines), no ingredients, or ingredient lines not found in the visible page | 2,917 dropped |
-| An ingredient line that cannot become one name/amount/unit (headings such as "For the crust:", composite amounts like "1 pound 2 ounces", word quantities like "a few") | 178 dropped, whole recipe |
-| Ingredient lines present in the page but lost when cleaning it to text | *rerun to fill in* |
+| No schema.org Recipe JSON-LD on the page | 678 dropped |
+| Not English (`inLanguage`, else `langdetect` on the ingredient lines): 2,224. No ingredients: 407. Ingredient lines not found in the visible page: 321 (2 other combinations) | 2,954 dropped |
+| An ingredient line that cannot become one name/amount/unit (headings such as "For the crust:", composite amounts like "1 pound 2 ounces", word quantities like "a few") | 176 dropped, whole recipe |
+| Ingredient lines present in the page but lost when cleaning it to text | 24 dropped |
 | More than one recipe on the page | 8 dropped |
-| **Kept** | **2,354 rows, 23,746 ingredient lines** |
+| **Kept** | **2,332 rows, 23,580 ingredient lines** |
 
 ### Length filter (`pipeline/filter_long.py`, run after the build)
 
 Rows whose input exceeds 8,192 tokens (Qwen2.5 tokenizer) are removed so every
-row fits an 8k-context model with room for the output: 12 rows, 2,332 → 2,320.
+row fits an 8k-context model with room for the output: 11 rows, 2,332 → 2,321 (23,477 ingredient lines).
 The removed rows are kept in full in `data/excluded.jsonl`. Rows between 4,096
 and 8,192 tokens are retained. Then rerun `make_manifest.py` (and the split stage).
 
@@ -52,6 +52,11 @@ How the split is built and checked:
 - **Stratified:** input length and ingredient count are balanced across splits.
 - **Reproducible:** seed 42, recorded in `splits.json` with the sha256 of the
   `dataset.jsonl` it was built from.
+- **Not stable across rebuilds.** The split depends on the whole dataset, so rebuilding it
+  reshuffles most rows even when the row set is almost the same: after the rebuilds that stopped
+  adding list dashes and heading marks, 1,155 of the 2,320 rows shared with the first build
+  changed split and only 122 of that build's 463 dev rows stayed in dev. The dataset and splits are rebuilt in place and not versioned, so compare
+  results only between runs on the same build (check the sha256 in the manifests).
 - **Checked:** `make_manifest.py --splits` verifies the above, fails if a
   check fails, and writes `data/splits.manifest.json` with a profile per split.
 - Because whole sites stay together, the splits' site mixes differ slightly (the
@@ -79,8 +84,9 @@ or split membership.
    ...) and RDFa attributes, so the answer is not sitting in the page.
 2. Reduced to visible text with lxml (`html_to_text`): head, script, style,
    svg, nav, footer, aside, form, buttons, images, comments and all attributes
-   dropped; one block per line, list items as `- `, headings as `# `. A recipe is
-   kept only if every ingredient line survives this step.
+   dropped; one block per line. A list item or a heading is just its own
+   line: no bullet or heading marker is added. A recipe is kept only if every ingredient line
+   survives this step.
 
 Raw pages ran to ~100,000 tokens, past the context of small models, which is why
 the input is text and not HTML. This is the "scrape, then ask the LLM" setup: a
@@ -102,8 +108,24 @@ article bodies and can drop recipe cards.
 - **Lines with several amounts** ("1 container (8 oz) ...") use the first amount
   in text order (1,921 lines, 8%). This is the noisiest part of the labels.
 - Preparation notes ("diced", "thawed") are not extracted.
-- `original_text` is the line from the page's JSON-LD, whitespace-cleaned. Every
-  line was checked to appear in the cleaned `input` text.
+- **The labels are the parser's reading of the JSON-LD string, not of the page text.** The
+  parser's input is the ingredient string from the page's JSON-LD, with any leading bullet or
+  checkbox symbol (`-`, `*`, `•`, `▢`, `☐`, ...) removed first so it is not read as part of the
+  amount or unit. The model reads the page. Where the two differ in layout (`¼` vs `1/4`,
+  parentheses vs commas), the label can differ from a correct reading of the page.
+- **`original_text` is not verbatim.** It is the JSON-LD string, whitespace-cleaned, with any
+  leading symbol kept. Only 56.8% of label lines appear on the page as a whole line character
+  for character, another 37.6% appear as a whole line only when compared by letters and digits,
+  and the rest (about 6%) only inside a longer line. A model copying the page's line exactly can
+  therefore not always reproduce it, so `original_text` is not scored. Scoring uses it only to
+  pair each predicted ingredient with an expected one, and scores name, amount and unit.
+- **"On the page" is a loose check.** For a row to be kept, each label line's letters-and-digits
+  key (`src/textkey.py`, the same key the scorer uses for pairing) must occur anywhere in the
+  page's text with punctuation, spacing and line breaks removed. It does not need to be a line
+  of its own, so a label line can be "present" only inside a longer line or split across
+  elements, and a short line such as "1 egg" can match by chance (list items are exempt from the
+  minimum length). The key is also loose by construction: "¼" equals "1/4", and "1 1/4" equals
+  "114".
 
 Unit synonyms (`tbsp` vs `tablespoons`) are not normalized in the labels;
 that is left to scoring.
@@ -123,5 +145,5 @@ that is left to scoring.
 - Only the ingredient list is labelled, not the rest of the recipe.
 - Pages that publish several recipes, or an ingredient list that differs from the
   page text, are excluded.
-- The row counts above predate the cleaning step and will shift when
-  `build_dataset.py` is rerun; update them and regenerate `dataset.manifest.json`.
+- Row counts above are from the latest rebuild. The dataset, splits and manifests are rewritten in
+  place, not versioned; each manifest records the sha256 of what it describes.

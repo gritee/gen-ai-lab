@@ -1,0 +1,69 @@
+# Experiment 01: Qwen2.5-0.5B-Instruct vs Qwen2.5-7B-Instruct, recipe ingredient extraction.
+# One file records everything needed to reproduce the run. See PLAN.md.
+
+experiment: exp01
+
+dataset:
+  path: data/dataset.jsonl
+  splits_path: data/splits.json
+  split: dev            # dev while building and checking the pipeline. test only for final numbers, once.
+
+prompt:
+  base_file: prompts/base.txt   # system message; the user message is the cleaned page text
+
+# Output schema. amount and unit are null when the line has none (dataset: 2,247 null
+# amounts and 5,328 null units out of 23,452 lines).
+output_schema:
+  type: array
+  items:
+    type: object
+    additionalProperties: false
+    required: [name, amount, unit, original_text]
+    properties:
+      name: {type: string}
+      amount: {type: [number, "null"]}
+      unit: {type: [string, "null"]}
+      original_text: {type: string}
+
+sampling:
+  temperature: 0
+  max_tokens: 4096      # 45 ingredients at ~60 tokens each is ~2.7k; leave margin
+  seed: 42
+
+constrained_decoding: false     # follow-up experiment: on versus off
+
+runner:
+  concurrency: 1        # one request at a time: no queueing, so latency is the model's own, and no
+                        # batching effects from the engine, GPU or model on outputs. Cost per request
+                        # is high at this setting (GPU mostly idle); state the concurrency next to
+                        # every cost figure and sweep it in a follow-up.
+  request_timeout_s: 600
+
+# One rented GPU serves both models in turn (provision.py), with the same vLLM arguments;
+# only the model ID differs.
+# Inputs go up to 8,192 tokens (Qwen2.5 tokenizer), so 16384 leaves room for the
+# prompt and output. Keep dtype bfloat16 (no quantization) for this experiment.
+vllm:
+  image: vllm/vllm-openai        # pin a tag before the first real run
+  args:
+    dtype: bfloat16
+    max-model-len: 16384
+    gpu-memory-utilization: 0.90
+
+models:
+  - name: qwen2.5-0.5b-instruct
+    hf_id: Qwen/Qwen2.5-0.5B-Instruct
+  - name: qwen2.5-7b-instruct
+    hf_id: Qwen/Qwen2.5-7B-Instruct
+
+provider:
+  name: vast.ai
+  offer_id: 19239743            # offer ids can disappear; the search below finds a replacement
+  gpu: RTX_4090
+  num_gpus: 1
+  vram_gb: 24
+  price_per_hour_usd: 0.3931    # dph from the offer; price at rental time may differ
+  region: unknown               # fill in from `vastai search offers --raw`
+  disk_gb: 64
+  ssh_key_file: ~/.ssh/vast_ai   # registered with your Vast account; see README.md
+  search_query: "num_gpus=1 gpu_name=RTX_4090 reliability>0.98 rentable=true verified=true cuda_max_good>=13.0"

@@ -9,7 +9,7 @@ dataset:
   split: dev            # dev while building and checking the pipeline. test only for final numbers, once.
 
 prompt:
-  base_file: prompts/base.txt   # system message; the user message is the cleaned page text
+  base_file: prompts/base_v1.txt   # system message; the user message is the cleaned page text
 
 # Output schema. amount and unit are null when the line has none (dataset: 2,247 null
 # amounts and 5,328 null units out of 23,452 lines).

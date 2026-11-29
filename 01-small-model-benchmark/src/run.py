@@ -7,6 +7,12 @@ serves the small models and a hosted reference model. Standard library only.
         --out /tmp/outputs.jsonl --limit 5
     # hosted reference model: --base-url https://api.example.com --api-key-env MY_KEY_VAR
 
+Two optional request settings come from the config (absent means off, so older configs behave as
+they did): `runner.prefill` starts the assistant's reply with that text (for example "[") so the
+model continues a JSON array instead of opening with a code fence or a sentence, and
+`sampling.stop` lists strings that end the reply (for example "```", to cut a trailing fence).
+Prefill uses vLLM's `continue_final_message`, which hosted APIs may not support.
+
 Requests are streamed, so time to first token is measured. Failed requests are recorded in the
 output file, not raised, and are never retried: a retry would hide the failure and distort latency.
 """
@@ -47,6 +53,15 @@ def _request_body(row, model, system_prompt, cfg):
         "stream": True,
         "stream_options": {"include_usage": True},   # usage arrives in the final chunk
     }
+    if s.get("stop"):
+        body["stop"] = s["stop"]
+    prefill = cfg["runner"].get("prefill")
+    if prefill:
+        # The reply continues this text. The server returns only what the model adds, so
+        # _one_request puts the prefill back in front before parsing.
+        body["messages"].append({"role": "assistant", "content": prefill})
+        body["add_generation_prompt"] = False
+        body["continue_final_message"] = True
     if cfg.get("constrained_decoding"):
         body["response_format"] = {
             "type": "json_schema",
@@ -55,9 +70,10 @@ def _request_body(row, model, system_prompt, cfg):
     return body
 
 
-def _one_request(row, url, headers, body, timeout_s):
-    """Send one request. Returns the record to write; never raises."""
-    rec = {"id": row["id"], "raw_output": None, "parsed": None, "parse_error": None,
+def _one_request(row, url, headers, body, timeout_s, prefill=None):
+    """Send one request. Returns the record to write; never raises.
+    raw_output is the prefill (if any) followed by what the model generated."""
+    rec = {"id": row["id"], "prefill": prefill, "raw_output": None, "parsed": None, "parse_error": None,
            "prompt_tokens": None, "completion_tokens": None, "finish_reason": None,
            "latency_s": None, "ttft_s": None, "error": None}
     req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
@@ -90,7 +106,7 @@ def _one_request(row, url, headers, body, timeout_s):
         rec["error"] = f"{type(e).__name__}: {e}"
     rec["latency_s"] = time.perf_counter() - t0
     if rec["error"] is None:
-        rec["raw_output"] = "".join(parts)
+        rec["raw_output"] = (prefill or "") + "".join(parts)
         try:
             rec["parsed"] = json.loads(rec["raw_output"])   # strict: lenient cleanup is a scoring choice
         except ValueError as e:
@@ -114,6 +130,7 @@ def run(rows, base_url, model, cfg, outputs_path, api_key=None, log=print):
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     timeout_s = cfg["runner"]["request_timeout_s"]
+    prefill = cfg["runner"].get("prefill")
     workers = cfg["runner"]["concurrency"]
 
     lock = threading.Lock()
@@ -121,7 +138,8 @@ def run(rows, base_url, model, cfg, outputs_path, api_key=None, log=print):
     with open(outputs_path, "w") as out, ThreadPoolExecutor(max_workers=workers) as pool:
         def work(row):
             nonlocal done, errors
-            rec = _one_request(row, url, headers, _request_body(row, model, system_prompt, cfg), timeout_s)
+            rec = _one_request(row, url, headers, _request_body(row, model, system_prompt, cfg),
+                               timeout_s, prefill)
             with lock:   # one line per request, written as it finishes so a crash keeps progress
                 out.write(json.dumps(rec) + "\n")
                 out.flush()

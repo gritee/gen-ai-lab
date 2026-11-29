@@ -1,0 +1,12 @@
+{
+  "model": "qwen2.5-7b-instruct",
+  "hf_id": "Qwen/Qwen2.5-7B-Instruct",
+  "instance_id": 62594731,
+  "price_per_hour_usd": 0.38103703703703706,
+  "gpu_name": "RTX 4090",
+  "machine_id": 151642,
+  "run_wall_s": 2762.947159051895,
+  "rows": 463,
+  "concurrency": 1,
+  "finished_at": "2026-11-26T00:16:26.634590+00:00"
+}

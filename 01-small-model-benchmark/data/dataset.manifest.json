@@ -1,20 +1,20 @@
 {
   "file": "data/dataset.jsonl",
-  "sha256": "36ec008d5d49fc1c923b787533ec719c0b2889b036fc6f51d85772c04c3d2a38",
-  "rows": 2320,
-  "bytes": 21338164,
-  "ingredient_lines": 23452,
-  "ingredient_lines_with_unit": 18124,
+  "sha256": "e5b9a6fa85a47fdd773b58c984e483af7c63cee92cc061520ea802228c4f8ad2",
+  "rows": 2321,
+  "bytes": 21163433,
+  "ingredient_lines": 23477,
+  "ingredient_lines_with_unit": 18144,
   "input_chars": {
-    "min": 383,
-    "median": 7183,
-    "p90": 13391,
-    "p99": 22721,
-    "max": 30956
+    "min": 361,
+    "median": 7071,
+    "p90": 13291,
+    "p99": 22694,
+    "max": 36453
   },
   "ingredients_per_recipe": {
     "min": 1,
-    "median": 9.0,
+    "median": 9,
     "max": 45
   },
   "versions": {

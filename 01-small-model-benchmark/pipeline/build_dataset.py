@@ -7,8 +7,8 @@ Reads the pages saved by `fetch_pages.py` and, for each one:
 2. Strips the schema.org markup (JSON-LD blocks, microdata and RDFa
    attributes) from the HTML, so the answer is no longer sitting in the page.
    Then cuts the page down to its visible text (see `html_to_text`): no head,
-   scripts, styles, svg, nav, footer or attributes, just the text with list and
-   heading structure kept. Raw pages run to ~100,000 tokens, past the context of
+   scripts, styles, svg, nav, footer or attributes, just the text, one block per
+   line, with no markers added. Raw pages run to ~100,000 tokens, past the context of
    small models; the cleaned text is a few thousand.
 3. Keeps English recipes only, and only if every `recipeIngredient` line can
    be found both in the stripped HTML and in the cleaned text (see `Evidence`).
@@ -39,7 +39,6 @@ import html as htmllib
 import json
 import re
 import sys
-import unicodedata
 from collections import Counter
 from fractions import Fraction
 from pathlib import Path
@@ -48,6 +47,9 @@ import lxml.html
 from ingredient_parser import parse_ingredient
 from langdetect import DetectorFactory, detect
 from lxml import etree
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+from textkey import letters_and_digits  # noqa: E402  (shared with src/evaluate.py)
 
 DetectorFactory.seed = 0  # deterministic language detection
 
@@ -85,6 +87,13 @@ BLOCK_TAGS = set(
 )
 HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 INLINE_SPACE = re.compile(r"[ \t\r\f\v\u00a0\u200b]+")
+
+# Bullets and checkbox symbols some ingredient strings start with ("-1 tsp salt", "* 2 eggs",
+# "▢ 1 cup flour"). Removed before parsing only, so the parser does not read them as part of
+# the amount or unit; `original_text` keeps the string as published. A leading "." or "("
+# is not here on purpose: ".5 g coriander" and "(2) 8-ounce packages" are real amounts.
+LEADING_MARKERS = re.compile(r"^[\s\u200b\-\u2013\u2014*\u2022\u00b7\u25aa\u25e6\u2023\u2043"
+                             r"\u25a2\u2610\u25a1\u25a0\u2611\u2713\u2714]+")
 
 # A value this short can turn up in a page by coincidence, so finding it
 # proves nothing. See `Evidence.supports`.
@@ -147,7 +156,8 @@ def strip_schema(page_html):
 
 
 def html_to_text(page_html):
-    """Visible text of a page: list items as "- ", headings as "# ", one block per line.
+    """Visible text of a page: one block per line (a list item or a heading is just a line).
+    No markers are added, so the text carries no hint about which lines are ingredients.
 
     Drops everything in `DROP_TAGS`, comments and all attributes. Walks the
     tree iteratively because real pages nest deeply enough to overflow
@@ -169,11 +179,7 @@ def html_to_text(page_html):
         if event == "start":
             if tag in BLOCK_TAGS or tag in HEADING_TAGS:
                 parts.append("\n")
-            if tag in HEADING_TAGS:
-                parts.append("# ")
-            elif tag == "li":
-                parts.append("- ")
-            elif tag in ("td", "th"):
+            if tag in ("td", "th"):
                 parts.append(" ")
             if element.text:
                 parts.append(element.text)
@@ -183,7 +189,7 @@ def html_to_text(page_html):
             if element.tail:
                 parts.append(element.tail)
     lines = (INLINE_SPACE.sub(" ", line).strip() for line in "".join(parts).split("\n"))
-    return "\n".join(line for line in lines if line and line not in ("-", "#"))
+    return "\n".join(line for line in lines if line)
 
 
 # --- verifying values against the stripped page -------------------------------
@@ -196,16 +202,6 @@ def clean(value):
         text = htmllib.unescape(text)
     text = TAG.sub(" ", text)
     return re.sub(r"\s+", " ", text).strip()
-
-
-def letters_and_digits(text):
-    """Only the letters and digits of `text`, for layout-proof containment.
-
-    Pages show "1/2 cup onion, diced" where the JSON says "½ cup onion
-    (diced)", and split values across inline tags; neither should count as
-    the value being absent from the page.
-    """
-    return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", text).casefold())
 
 
 class Evidence:
@@ -260,7 +256,10 @@ def number(value):
 
 def parse_line(text, stats):
     """One ingredient line -> {name, amount, unit, original_text}, or None."""
-    parsed = parse_ingredient(text, string_units=True)
+    to_parse = LEADING_MARKERS.sub("", text)
+    if not to_parse:  # nothing but bullets: no ingredient, as before the strip existed
+        return None
+    parsed = parse_ingredient(to_parse, string_units=True)
     name = " ".join(part.text for part in parsed.name).strip()
     if not name:
         return None
