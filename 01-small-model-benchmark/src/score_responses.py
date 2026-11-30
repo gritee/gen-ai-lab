@@ -3,6 +3,9 @@ touches a GPU, so a scoring change costs nothing: rerun it on the saved outputs.
 
     python src/score_responses.py configs/exp01.yaml            # every model in runs/<experiment>/
 
+That is every vLLM model, plus each hosted baseline that finished (see run_baseline.py). A
+baseline that was skipped or did not finish is left out.
+
 Writes, per model directory, model_summary.json (summary) and recipe_scores.jsonl (one line per recipe: its
 status and score counts).
 
@@ -56,6 +59,7 @@ from collections import deque
 from difflib import SequenceMatcher
 from pathlib import Path
 
+import run_baseline
 from line_key import letters_and_digits
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -368,13 +372,34 @@ def performance(records):
         "end_to_end_latency_s": {"mean": statistics.mean(lat), "p50": _pct(lat, .5), "p95": _pct(lat, .95)},
         "ttft_s": {"p50": _pct(ttft, .5), "p95": _pct(ttft, .95)},
         "completion_tokens": {"mean": statistics.mean(comp), "p50": _pct(comp, .5),
-                              "max": max(comp), "total": sum(comp)},
+                              "max": max(comp), "total": sum(comp)} if comp else {},
     } if ok else {}
 
 
-def cost(meta, n_rows):
-    """Hourly price x run duration / requests. Duration is the time sending requests only:
-    server start-up, which is also billed, is not in run_wall_s."""
+def token_cost(meta, records, n_rows):
+    """Hosted models: the tokens the API reported x the configured prices. If any successful
+    reply lacks token counts, no cost is given, since a partial sum would be too low."""
+    ok = [r for r in records if not r["error"]]
+    price_in = meta["price_per_1m_input_tokens_usd"]
+    price_out = meta["price_per_1m_output_tokens_usd"]
+    out = {"price_per_1m_input_tokens_usd": price_in, "price_per_1m_output_tokens_usd": price_out,
+           "run_wall_s": meta.get("run_wall_s"), "concurrency": meta.get("concurrency"),
+           "excludes": "failed requests, which the provider may still bill; discounts"}
+    without = sum(r["prompt_tokens"] is None or r["completion_tokens"] is None for r in ok)
+    if without or not ok:
+        return {**out, "replies_without_token_counts": without}
+    tokens_in = sum(r["prompt_tokens"] for r in ok)
+    tokens_out = sum(r["completion_tokens"] for r in ok)
+    total = (tokens_in * price_in + tokens_out * price_out) / 1_000_000
+    return {**out, "input_tokens": tokens_in, "output_tokens": tokens_out, "usd_run_only": total,
+            "usd_per_request": total / n_rows, "usd_per_1000_requests": total / n_rows * 1000}
+
+
+def cost(meta, n_rows, records=()):
+    """GPU models: hourly price x run duration / requests. Duration is the time sending requests
+    only: server start-up, which is also billed, is not in run_wall_s. Hosted: see token_cost."""
+    if meta.get("billing") == "tokens":
+        return token_cost(meta, records, n_rows)
     price, wall = meta.get("price_per_hour_usd"), meta.get("run_wall_s")
     if price is None or wall is None:
         return {}
@@ -431,7 +456,7 @@ def evaluate(model_dir, cfg):
         "row_status": {k: {"count": len(v), "example_ids": v[:EXAMPLE_IDS]}
                        for k, v in sorted(statuses.items(), key=lambda kv: -len(kv[1]))},
         "performance": performance(list(records.values())),
-        "cost": cost(meta, len(rows)),
+        "cost": cost(meta, len(rows), list(records.values())),
         "method": {"bootstrap_n": BOOTSTRAP_N, "bootstrap_seed": BOOTSTRAP_SEED,
                    "fuzzy_min": FUZZY_MIN, "split": cfg["dataset"]["split"]},
     }
@@ -454,7 +479,15 @@ def _cli():
     args = ap.parse_args()
     cfg = yaml.safe_load(Path(args.config).read_text())
     run_dir = Path(args.run_dir) if args.run_dir else ROOT / "runs" / cfg["experiment"]
-    for m in cfg["models"]:
+    hosted = []
+    for b in run_baseline.baselines(cfg):
+        if run_baseline.is_complete(run_dir / b["name"]):
+            hosted.append(b)
+        else:
+            print(f"not scoring baseline {b['name']}: it has no finished results")
+    if run_baseline.read_info(run_dir).get("skip_baseline") and not hosted:
+        print("this run skipped the hosted baseline (--skip-baseline)")
+    for m in cfg["models"] + hosted:
         res = evaluate(run_dir / m["name"], cfg)
         print(f"\n{m['name']}  ({res['rows']} recipes, split {res['method']['split']})")
         for view in ("lenient", "strict"):

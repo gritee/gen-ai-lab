@@ -11,7 +11,10 @@ Two optional request settings come from the config (absent means off, so older c
 they did): `runner.prefill` starts the assistant's reply with that text (for example "[") so the
 model continues a JSON array instead of opening with a code fence or a sentence, and
 `sampling.stop` lists strings that end the reply (for example "```", to cut a trailing fence).
-Prefill uses vLLM's `continue_final_message`, which hosted APIs may not support.
+Prefill uses vLLM's `continue_final_message`, which hosted APIs may not support. For those,
+run_baseline.py turns prefill off unless set and can remove or replace other request settings.
+
+Redirects are not followed, so an API key is only ever sent to the configured address.
 
 Requests are streamed, so time to first token is measured. Failed requests are recorded in the
 output file, not raised, and are never retried: a retry would hide the failure and distort latency.
@@ -30,6 +33,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 IMPLEMENTED = True
+CHAT_PATH = "/v1/chat/completions"
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None          # urllib would resend the Authorization header to the new address
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
 
 
 def load_prompt(cfg):
@@ -41,7 +53,7 @@ def load_prompt(cfg):
     return text
 
 
-def _request_body(row, model, system_prompt, cfg):
+def _request_body(row, model, system_prompt, cfg, params=None):
     s = cfg["sampling"]
     body = {
         "model": model,
@@ -67,6 +79,11 @@ def _request_body(row, model, system_prompt, cfg):
             "type": "json_schema",
             "json_schema": {"name": "ingredients", "schema": cfg["output_schema"]},
         }
+    for key, value in (params or {}).items():     # null removes a setting
+        if value is None:
+            body.pop(key, None)
+        else:
+            body[key] = value
     return body
 
 
@@ -80,7 +97,7 @@ def _one_request(row, url, headers, body, timeout_s, prefill=None):
     t0 = time.perf_counter()
     parts = []
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        with _OPENER.open(req, timeout=timeout_s) as resp:
             for line in resp:
                 line = line.decode().strip()
                 if not line.startswith("data:"):
@@ -114,18 +131,20 @@ def _one_request(row, url, headers, body, timeout_s, prefill=None):
     return rec
 
 
-def run(rows, base_url, model, cfg, responses_path, api_key=None, log=print):
-    """Send every row to `base_url`/v1/chat/completions and write `responses_path` (responses.jsonl).
+def run(rows, base_url, model, cfg, responses_path, api_key=None, log=print,
+        chat_path=CHAT_PATH, params=None):
+    """Send every row to `base_url` + `chat_path` and write `responses_path` (responses.jsonl).
 
     rows: list of dataset dicts (id, input, expected).
     model: the model name the server expects in requests (the Hugging Face ID).
     cfg: the full experiment config (prompt, sampling, schema, runner settings).
-    api_key: bearer token, only for hosted endpoints.
+    api_key: bearer token, only for hosted endpoints. It is removed from any error text saved.
+    params: changes to the request body; a null value removes that setting.
     Returns {"requests": n, "errors": n}. Raises only if every request failed, which means the
     server or the setup is broken rather than the model being wrong.
     """
     system_prompt = load_prompt(cfg)
-    url = base_url.rstrip("/") + "/v1/chat/completions"
+    url = base_url.rstrip("/") + chat_path
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -138,8 +157,10 @@ def run(rows, base_url, model, cfg, responses_path, api_key=None, log=print):
     with open(responses_path, "w") as out, ThreadPoolExecutor(max_workers=workers) as pool:
         def work(row):
             nonlocal done, errors
-            rec = _one_request(row, url, headers, _request_body(row, model, system_prompt, cfg),
-                               timeout_s, prefill)
+            body = _request_body(row, model, system_prompt, cfg, params)
+            rec = _one_request(row, url, headers, body, timeout_s, prefill)
+            if api_key and rec["error"]:          # some APIs echo the key in error messages
+                rec["error"] = rec["error"].replace(api_key, "[api key]")
             with lock:   # one line per request, written as it finishes so a crash keeps progress
                 out.write(json.dumps(rec) + "\n")
                 out.flush()

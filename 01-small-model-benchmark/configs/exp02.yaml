@@ -74,3 +74,22 @@ provider:
   disk_gb: 64
   ssh_key_file: ~/.ssh/vast_ai   # registered with your Vast account; see README.md
   search_query: "num_gpus=1 gpu_name=RTX_4090 reliability>0.98 rentable=true verified=true cuda_max_good>=13.0"
+
+# Hosted reference baseline (all options are described in src/run_baseline.py). It was added to
+# exp02 after the GPU run, with run_baseline.py, so config.snapshot.yaml does not include it; the
+# settings used are saved in runs/exp02/gpt-6.2-sol/run_info.json. In a new run,
+# run_experiment.py runs the baseline by default; --skip-baseline opts out. The prices are the
+# ones used for exp02's cost: check current prices and API settings before reusing this section.
+baselines:
+  - name: gpt-6.2-sol
+    model_id: gpt-6.2-sol
+    base_url: https://api.openai.com
+    api_key_env: OPENAI_API_KEY
+    price_per_1m_input_tokens_usd: 2.00
+    price_per_1m_output_tokens_usd: 10.00
+    params:                                       # null removes a setting
+      stop: null                                  # rejected by this model (HTTP 400)
+      temperature: null                           # 0 rejected; only the default, 1, is supported
+      max_tokens: null
+      max_completion_tokens: 25000
+      reasoning_effort: low

@@ -10,6 +10,10 @@ explained in tooltips:
 - Failure analysis: what happened to each request, and what lenient cleanup had to do.
 
 It reports numbers only. It does not say which model to recommend.
+
+A finished hosted baseline (see run_baseline.py) appears beside the vLLM models, marked
+"(hosted)", with its own cost basis. If there is none, the page says whether it was skipped on
+purpose (--skip-baseline) or is missing.
 """
 
 import argparse
@@ -17,6 +21,7 @@ import json
 from html import escape
 from pathlib import Path
 
+import run_baseline
 from score_responses import ROOT
 
 VIEWS = {
@@ -81,6 +86,21 @@ COST = [
      ("cost", "concurrency"), "d", ""),
     ("GPU", "The type of GPU used.", ("cost", "gpu_name"), "", ""),
 ]
+# The cost rows used instead when a hosted baseline is shown (followed by the other COST rows).
+HOSTED_COST = [
+    ("USD per 1,000 requests", "Per 1,000 requests, on a different basis for each kind of model. "
+     "Rented GPU: price per hour times the time spent sending requests, excluding start-up and "
+     "model loading. Hosted: reported tokens times the configured token prices, excluding failed "
+     "requests and discounts.", ("cost", "usd_per_1000_requests"), ".2f", "$"),
+    ("Input price per 1M tokens (USD)", "Hosted only: the configured price.",
+     ("cost", "price_per_1m_input_tokens_usd"), ".2f", "$"),
+    ("Output price per 1M tokens (USD)", "Hosted only: the configured price.",
+     ("cost", "price_per_1m_output_tokens_usd"), ".2f", "$"),
+    ("Input tokens billed", "Hosted only: total input tokens the API reported.",
+     ("cost", "input_tokens"), ",.0f", ""),
+    ("Output tokens billed", "Hosted only: total output tokens the API reported.",
+     ("cost", "output_tokens"), ",.0f", ""),
+]
 
 # Final statuses, judged after cleanup, in display order.
 STATUSES = {
@@ -109,10 +129,10 @@ CLEANUP_LABELS = {
 
 CSS = """
 :root { --surface:#fcfcfb; --text:#0b0b0b; --muted:#52514e; --line:#e3e2dc; --track:#efeee9;
-        --s1:#2a78d6; --s2:#eb6834; }
+        --s1:#2a78d6; --s2:#eb6834; --s3:#1baf7a; --s4:#eda100; }
 @media (prefers-color-scheme: dark) {
   :root { --surface:#1a1a19; --text:#f0efec; --muted:#c3c2b7; --line:#3a3a37; --track:#2a2a28;
-          --s1:#3987e5; --s2:#d95926; }
+          --s1:#3987e5; --s2:#d95926; --s3:#199e70; --s4:#c98500; }
 }
 body { background:var(--surface); color:var(--text); font:15px/1.5 system-ui, sans-serif;
        max-width:1080px; margin:0 auto; padding:24px 16px 120px; }
@@ -125,7 +145,9 @@ thead th { font-weight:600; } th.group { text-align:center; }
 .ci { display:block; font-size:12px; color:var(--muted); white-space:nowrap; }
 .track { display:block; height:8px; background:var(--track); margin-top:4px; min-width:90px; }
 .bar { display:block; height:8px; border-radius:0 4px 4px 0; }
-.s1 { background:var(--s1); } .s2 { background:var(--s2); }
+.s1 { background:var(--s1); } .s2 { background:var(--s2); } .s3 { background:var(--s3); }
+.s4 { background:var(--s4); } .sx { background:var(--muted); }
+.wide { overflow-x:auto; }
 .key { display:inline-block; width:10px; height:10px; margin-right:5px; }
 .tip { position:relative; border-bottom:1px dotted var(--muted); cursor:help; display:inline-block; }
 .tip > span { visibility:hidden; opacity:0; position:absolute; left:0; top:calc(100% + 6px); z-index:2;
@@ -185,19 +207,27 @@ def _load(model_dir):
             "meta": json.loads(meta_path.read_text()) if meta_path.exists() else {}}
 
 
+def _label(name, data):
+    return escape(name + (" (hosted)" if data[name]["hosted"] else ""))
+
+
 def _accuracy(names, data):
-    series = {n: f"s{i % 2 + 1}" for i, n in enumerate(names)}
-    header = ["Metric"] + [escape(n) for _ in VIEWS for n in names]
+    series = {n: f"s{i + 1}" if i < 4 else "sx" for i, n in enumerate(names)}   # never reused
+    header = ["Metric"] + [_label(n, data) for _ in VIEWS for n in names]
     groups = [(_tip(title, text), len(names)) for title, text in VIEWS.values()]
     rows = [[_tip(*ACCURACY[key])] +
             [_rate(data[n]["results"]["scoring"][view][key], series[n]) for view in VIEWS for n in names]
             for key in ACCURACY]
-    legend = " &nbsp; ".join(f'<span class="key {series[n]}"></span>{escape(n)}' for n in names)
-    return f"<p>{legend}</p>" + _table(header, rows, groups)
+    legend = " &nbsp; ".join(f'<span class="key {series[n]}"></span>{_label(n, data)}'
+                             for n in names)
+    table = _table(header, rows, groups)
+    if len(names) > 3:                       # scrolling would clip tooltips, so only when needed
+        table = f'<div class="wide">{table}</div>'
+    return f"<p>{legend}</p>" + table
 
 
 def _measures(title, specs, names, data):
-    return _table([title] + [escape(n) for n in names],
+    return _table([title] + [_label(n, data) for n in names],
                   [[_tip(label, tip)] +
                    [_num(_get(data[n]["results"], *path), spec, prefix) for n in names]
                    for label, tip, path, spec, prefix in specs])
@@ -205,22 +235,49 @@ def _measures(title, specs, names, data):
 
 def _performance_section(names, data):
     out = ['<h2 id="performance">Performance</h2>', "<h3>Accuracy</h3>",
-           '<p class="muted">Each rate has a 95% interval from resampling recipes. It does not cover '
-           "label or scoring errors. The labels come from a parser and are not ground truth "
+           '<p class="muted">Each rate has a 95% interval from resampling recipes. '
+           "Intervals do not cover label or scoring errors. The labels come from a parser and are not ground truth "
            "(see data/DATASET.md).</p>",
            _accuracy(names, data)]
+    hosted = [n for n in names if data[n]["hosted"]]
+    latency_note = "Requests without a request error, including unusable replies."
+    if hosted:
+        latency_note += (" Hosted and rented-GPU latency are not like for like: the hardware, "
+                         "network route and other users' load differ.")
     out += ["<h3>Latency (seconds)</h3>",
-            '<p class="muted">Requests without a request error, including unusable replies.</p>',
+            f'<p class="muted">{escape(latency_note)}</p>',
             _measures("Measure", LATENCY, names, data),
             "<h3>Output length (tokens)</h3>",
             _measures("Measure", OUTPUT_LENGTH, names, data),
             "<h3>Cost</h3>",
-            _measures("Measure", COST, names, data)]
+            _measures("Measure", HOSTED_COST + COST[1:] if hosted else COST, names, data)]
+    if hosted:
+        out += ["<h3>Hosted baseline settings</h3>", _hosted_settings(hosted, data)]
     return out
 
 
+def _hosted_settings(hosted, data):
+    def changes(meta):
+        parts = [f"{k} removed" if v is None else f"{k} = {json.dumps(v)}"
+                 for k, v in meta["params"].items()]
+        return "; ".join(parts) or "none"
+
+    specs = [
+        ("Model ID", lambda m: m["model_id"]),
+        ("API host", lambda m: m["api_host"]),
+        ("Run started (UTC)", lambda m: m["started_at"][:16].replace("T", " ")),
+        ("Reply prefill", lambda m: json.dumps(m["prefill"]) if m["prefill"] else "off"),
+        ("Request settings changed", changes),
+        ("Same rows as the GPU run", lambda m: "checked" if m["dataset_verified"]
+         else "only row ids checked, not contents"),
+    ]
+    return _table(["Setting"] + [_label(n, data) for n in hosted],
+                  [[escape(label)] + [escape(str(get(data[n]["meta"]))) for n in hosted]
+                   for label, get in specs])
+
+
 def _failure_section(names, data):
-    models = [escape(n) for n in names]
+    models = [_label(n, data) for n in names]
 
     def count_cell(count, total):
         return f"{count:,} ({count / total:.1%})"
@@ -235,7 +292,7 @@ def _failure_section(names, data):
         row_status = data[n]["results"]["row_status"]
         parts = [f"{s}: {', '.join(map(str, row_status[s]['example_ids'][:5]))}"
                  for s in statuses if s != "ok" and s in row_status]
-        examples.append(f"<li>{escape(n)}. {escape('; '.join(parts) or 'none')}</li>")
+        examples.append(f"<li>{_label(n, data)}. {escape('; '.join(parts) or 'none')}</li>")
 
     before_rows = [[_tip(label, tip)] +
                    [_rate(data[n]["results"]["before_cleanup"][key]) for n in names]
@@ -274,13 +331,22 @@ def _hardware_note(names, data):
 def report(run_dir, cfg):
     """Read <run_dir>/<model>/model_summary.json for each model in cfg and write <run_dir>/report.html."""
     run_dir = Path(run_dir)
+    info = run_baseline.read_info(run_dir)
     data, missing = {}, []
     for m in cfg["models"]:
         loaded = _load(run_dir / m["name"])
         if loaded:
-            data[m["name"]] = loaded
+            data[m["name"]] = {**loaded, "hosted": False}
         else:
             missing.append(m["name"])
+    no_baseline = []                        # configured baselines without finished results
+    for b in run_baseline.baselines(cfg):
+        folder = run_dir / b["name"]
+        loaded = _load(folder) if run_baseline.is_complete(folder) else None
+        if loaded:
+            data[b["name"]] = {**loaded, "hosted": True}
+        else:
+            no_baseline.append(b["name"])
     if not data:
         raise FileNotFoundError(f"No model_summary.json under {run_dir}: run score_responses.py first")
     names = list(data)
@@ -291,7 +357,26 @@ def report(run_dir, cfg):
 
     counts = " / ".join(map(str, sorted({data[n]["results"]["rows"] for n in names})))
     warnings = []
-    is_warning, hardware = _hardware_note(names, data)
+    gpu = [n for n in names if not data[n]["hosted"]]
+    hosted = [n for n in names if data[n]["hosted"]]
+    is_warning, hardware = _hardware_note(gpu, data) if gpu else (True, "No vLLM model results.")
+    if hosted and not is_warning:
+        hardware = (hardware.replace("All models", "All vLLM models")
+                    + " Models marked (hosted) ran on a provider's service.")
+    notes = []
+    if info.get("skip_baseline") and not hosted:
+        notes.append("The hosted baseline was skipped for this run (--skip-baseline).")
+    else:
+        for name in no_baseline:
+            reason = info.get("baseline_errors", {}).get(name, "no finished results")
+            warnings.append(f"Hosted baseline {name} is missing: {reason}.")
+    for n in hosted:
+        errors = data[n]["results"]["row_status"].get("request_error", {}).get("count", 0)
+        if errors:
+            warnings.append(f"{n}: {errors} requests failed. They score as wrong and are left "
+                            "out of latency and cost.")
+        if data[n]["results"]["cost"].get("usd_per_1000_requests") is None:
+            warnings.append(f"{n}: no cost, because the API did not report tokens for every reply.")
     if is_warning:
         warnings.append(hardware)
     if missing:
@@ -307,6 +392,7 @@ def report(run_dir, cfg):
             "Generated by <code>src/build_report.py</code>; edits here are overwritten.</p>"]
     if not is_warning:
         body.append(f"<p>{escape(hardware)}</p>")
+    body += [f"<p>{escape(note)}</p>" for note in notes]
     body += [f"<p><strong>Warning:</strong> {escape(w)}</p>" for w in warnings]
     body += ['<p><a href="#performance">Performance</a> | <a href="#failures">Failure analysis</a></p>',
              '<p class="muted">Hover over or tab to a dotted label for its definition.</p>']

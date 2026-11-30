@@ -1,13 +1,20 @@
-"""Entry point. Rent one GPU, serve and run each model on it in turn, release the GPU. Then
-evaluate each model, then report.
+"""Entry point. Rent one GPU, serve and run each model on it in turn, release the GPU. Score
+each model, run the hosted baseline, then report.
 
-    python src/run_experiment.py configs/exp01.yaml
+    python src/run_experiment.py configs/<experiment>.yaml
+    python src/run_experiment.py configs/<experiment>.yaml --skip-baseline
+
+The hosted baseline (the config's `baselines`, see run_baseline.py) runs by default, and only
+if every vLLM model ran. The choice to skip it is saved in the run folder, so scoring and the
+report know about it later.
 
 One run directory is one complete run. It refuses to start if runs/<experiment> already has
 results: rerunning means deleting it or choosing a new experiment name. Partial reruns are not
 supported on purpose, because they could mix models measured on different machines. Within a
 run, one rented GPU serves every model, so the comparison is on identical hardware.
-The GPU is released before evaluation, so scoring can never keep it billing.
+The GPU is released before scoring and the baseline, so neither can keep it billing. The
+baseline can be added later with run_baseline.py: unlike the vLLM models, it does not depend
+on which machine was rented.
 """
 
 import argparse
@@ -21,6 +28,7 @@ from pathlib import Path
 import yaml
 
 import build_report
+import run_baseline
 import score_responses
 import send_requests
 from gpu_server import ProvisionError, VllmServer, validate_config
@@ -111,9 +119,31 @@ def run_model(cfg, model, rows, model_dir, server):
     return meta
 
 
+def run_hosted(cfg, hosted, rows, run_dir, failures):
+    """Run and score each baseline. A failure or Ctrl-C here leaves the vLLM results intact."""
+    for b in hosted:
+        name = b["name"]
+        log(f"=== {name} (hosted) ===")
+        try:
+            meta = run_baseline.run_baseline(cfg, b, rows, run_dir / name, log=log)
+            log(f"run finished in {meta['run_wall_s']:.0f}s, "
+                f"{meta['request_errors']} request errors")
+            score_responses.evaluate(run_dir / name, cfg)
+        except KeyboardInterrupt:
+            failures[name] = "interrupted"
+            run_baseline.record_error(run_dir, name, "interrupted")
+            return
+        except Exception as e:
+            failures[name] = f"{type(e).__name__}: {e}"
+            run_baseline.record_error(run_dir, name, failures[name])
+            log(f"FAILED {name}: {failures[name]}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("config")
+    ap.add_argument("--skip-baseline", action="store_true",
+                    help="do not run the hosted baseline after the vLLM models")
     args = ap.parse_args()
 
     cfg = load_config(args.config)
@@ -124,6 +154,13 @@ def main():
     # until all of them pass. select_rows is both a check (the dataset and split exist and
     # are non-empty) and the source of `rows`.
     rows = select_rows(cfg)
+    if not args.skip_baseline:
+        problems = run_baseline.config_errors(cfg)
+        if problems:
+            sys.exit("Not renting a GPU. The hosted baseline runs by default, but:\n  "
+                     + "\n  ".join(problems)
+                     + "\nFix this, or pass --skip-baseline to run without it.")
+    hosted = [] if args.skip_baseline else run_baseline.baselines(cfg)
     validate_config(cfg["provider"], cfg["vllm"])
     try:
         send_requests.load_prompt(cfg)
@@ -141,8 +178,12 @@ def main():
     log(f"{cfg['experiment']}: {len(rows)} rows ({cfg['dataset']['split']}), "
         f"concurrency {cfg['runner']['concurrency']}")
     log(f"models: {[m['name'] for m in models]}")
+    log("hosted baseline: " + ("skipped (--skip-baseline)" if args.skip_baseline
+                               else str([b["name"] for b in hosted])))
 
     start_run_dir(args.config, run_dir, cfg)
+    run_baseline.write_info(run_dir, {"skip_baseline": args.skip_baseline,
+                                      "dataset_sha256": run_baseline.dataset_hash(rows)})
     failures = {}
 
     # Phase 1: GPU work. Rent one GPU, serve each model on it in turn and run the dataset,
@@ -174,6 +215,15 @@ def main():
             score_responses.evaluate(run_dir / m["name"], cfg)
         except Exception as e:
             failures[f"evaluate {m['name']}"] = f"{type(e).__name__}: {e}"
+    # Phase 3: the hosted baseline, only after every vLLM model ran: otherwise the run has to be
+    # redone, and the API calls would be paid for twice.
+    if len(ran) == len(models):
+        run_hosted(cfg, hosted, rows, run_dir, failures)
+    else:
+        for b in hosted:
+            run_baseline.record_error(run_dir, b["name"], "not run: a vLLM model failed")
+            log(f"not running baseline {b['name']}: a vLLM model failed")
+
     if ran:
         try:
             build_report.report(run_dir, cfg)

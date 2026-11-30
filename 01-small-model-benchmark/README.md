@@ -40,6 +40,27 @@ src/         run, evaluate and report code
 viewer/      optional results viewer
 ```
 
+## Running an experiment
+
+```sh
+python src/run_experiment.py configs/<experiment>.yaml                  # vLLM models, then the hosted baseline
+python src/run_experiment.py configs/<experiment>.yaml --skip-baseline  # vLLM models only
+python src/run_baseline.py configs/<experiment>.yaml                    # add the baseline to a finished run
+python src/run_baseline.py configs/<experiment>.yaml --limit 3          # paid trial on the first 3 recipes
+```
+
+The hosted baseline runs by default. Before the first run, add a `baselines` section to the config
+(see the example at the end of [configs/exp02.yaml](configs/exp02.yaml); all options are in
+[src/run_baseline.py](src/run_baseline.py)) and set the environment variable it names to your API
+key. Never put the key in the config. If the section or the variable is missing, the run stops
+before renting a GPU.
+
+Try `--limit` before the first full run. It sends the first N recipes of the config's split, needs
+no GPU run, and saves under `trials/` (ignored by git), so it never appears in a report.
+
+See the reference baseline
+section of [PLAN.md](PLAN.md) for what is and is not comparable.
+
 ## One-time GPU setup (Vast.ai)
 
 `src/gpu_server.py` starts each model by logging in to the rented machine over SSH, so it needs
