@@ -19,9 +19,9 @@ This needs an SSH key registered with your Vast account; see README.md (one-time
 
 As a CLI, for poking at it by hand:
 
-    python src/provision.py up configs/exp01.yaml Qwen/Qwen2.5-0.5B-Instruct
-    python src/provision.py status
-    python src/provision.py down <instance_id>     # or: down --all
+    python src/gpu_server.py up configs/exp01.yaml Qwen/Qwen2.5-0.5B-Instruct
+    python src/gpu_server.py status
+    python src/gpu_server.py down <instance_id>     # or: down --all
 """
 
 import argparse

@@ -1,7 +1,7 @@
 # Experiment 02: a second pass over dev, no longer a prompt-only change from exp01. It differs by
 # prompts/base_v2.txt (parser-aligned prompt), the rebuilt dataset (no "- " list or "# " heading
 # markers, labels parsed after stripping leading bullets), reply prefill and a stop sequence (below), and the
-# scoring in src/evaluate.py (original_text is not scored). Do not attribute a difference from
+# scoring in src/score_responses.py (original_text is not scored). Do not attribute a difference from
 # exp01 to any one of these.
 # Qwen2.5-0.5B-Instruct vs Qwen2.5-7B-Instruct, recipe ingredient extraction.
 # One file records everything needed to reproduce the run. See PLAN.md.
@@ -46,7 +46,7 @@ runner:
                         # every cost figure and sweep it in a follow-up.
   request_timeout_s: 600
 
-# One rented GPU serves both models in turn (provision.py), with the same vLLM arguments;
+# One rented GPU serves both models in turn (gpu_server.py), with the same vLLM arguments;
 # only the model ID differs.
 # Inputs go up to 8,192 tokens (Qwen2.5 tokenizer), so 16384 leaves room for the
 # prompt and output. Keep dtype bfloat16 (no quantization) for this experiment.

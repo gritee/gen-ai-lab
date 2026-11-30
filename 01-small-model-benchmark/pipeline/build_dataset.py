@@ -49,7 +49,7 @@ from langdetect import DetectorFactory, detect
 from lxml import etree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
-from textkey import letters_and_digits  # noqa: E402  (shared with src/evaluate.py)
+from line_key import letters_and_digits  # noqa: E402  (shared with src/score_responses.py)
 
 DetectorFactory.seed = 0  # deterministic language detection
 

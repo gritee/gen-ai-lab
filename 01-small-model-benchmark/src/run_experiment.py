@@ -20,10 +20,10 @@ from pathlib import Path
 
 import yaml
 
-import evaluate
-import report
-import run
-from provision import ProvisionError, VllmServer, validate_config
+import build_report
+import score_responses
+import send_requests
+from gpu_server import ProvisionError, VllmServer, validate_config
 
 ROOT = Path(__file__).resolve().parent.parent
 REQUIRED_KEYS = ("experiment", "dataset", "prompt", "output_schema", "sampling",
@@ -69,7 +69,7 @@ def start_run_dir(config_path, run_dir, cfg):
     The config only names the prompt file; the copy keeps the run reproducible if it changes."""
     run_dir.mkdir(parents=True, exist_ok=True)   # pre-flight already ensured it is empty or absent
     (run_dir / "config.snapshot.yaml").write_text(Path(config_path).read_text())
-    (run_dir / "prompt.snapshot.txt").write_text(run.load_prompt(cfg))
+    (run_dir / "prompt.snapshot.txt").write_text(send_requests.load_prompt(cfg))
 
 
 def fetch_metrics(base_url, path):
@@ -80,16 +80,17 @@ def fetch_metrics(base_url, path):
 def run_model(cfg, model, rows, model_dir, server):
     """Serve one model on the already-rented GPU and send the dataset to it.
 
-    Writes outputs, metrics snapshots and run_meta.json into model_dir. Raises on failure.
+    Writes outputs, metrics snapshots and run_info.json into model_dir. Raises on failure.
     """
     model_dir.mkdir(parents=True, exist_ok=True)
     try:
         server.serve(model["hf_id"])
-        fetch_metrics(server.base_url, model_dir / "metrics_before.txt")
+        fetch_metrics(server.base_url, model_dir / "server_metrics_before.txt")
         t0 = time.time()
-        run.run(rows, server.base_url, model["hf_id"], cfg, model_dir / "outputs.jsonl", log=log)
+        send_requests.run(rows, server.base_url, model["hf_id"], cfg,
+                          model_dir / "responses.jsonl", log=log)
         wall_s = time.time() - t0
-        fetch_metrics(server.base_url, model_dir / "metrics_after.txt")
+        fetch_metrics(server.base_url, model_dir / "server_metrics_after.txt")
     finally:
         # The full vLLM log is kept for every model, failed or not: it is the only place a
         # startup crash's root cause appears, and the machine is destroyed afterwards.
@@ -106,7 +107,7 @@ def run_model(cfg, model, rows, model_dir, server):
         "concurrency": cfg["runner"]["concurrency"],
         "finished_at": datetime.now(timezone.utc).isoformat(),
     }
-    (model_dir / "run_meta.json").write_text(json.dumps(meta, indent=2))
+    (model_dir / "run_info.json").write_text(json.dumps(meta, indent=2))
     return meta
 
 
@@ -125,16 +126,17 @@ def main():
     rows = select_rows(cfg)
     validate_config(cfg["provider"], cfg["vllm"])
     try:
-        run.load_prompt(cfg)
+        send_requests.load_prompt(cfg)
     except ValueError as e:
         sys.exit(str(e))
     if run_dir.exists() and any(run_dir.iterdir()):
         sys.exit(f"{run_dir} already has results. Delete it or use a new experiment name; "
                  f"a run is never extended, so every model is measured the same way.")
-    # Only run.py is guarded: without it a rented GPU would be wasted. evaluate and report work
-    # on saved files after the GPU is released, so if they fail the run's outputs are kept.
-    if not run.IMPLEMENTED:
-        sys.exit("Not renting a GPU: run.py is not implemented yet (see its IMPLEMENTED flag).")
+    # Only send_requests.py is guarded: without it a rented GPU would be wasted. Scoring and the
+    # report work on saved files after the GPU is released, so if they fail the responses are kept.
+    if not send_requests.IMPLEMENTED:
+        sys.exit("Not renting a GPU: send_requests.py is not implemented yet "
+                 "(see its IMPLEMENTED flag).")
 
     log(f"{cfg['experiment']}: {len(rows)} rows ({cfg['dataset']['split']}), "
         f"concurrency {cfg['runner']['concurrency']}")
@@ -165,16 +167,16 @@ def main():
     log("GPU released")
 
     # Phase 2: scoring. Files only, no GPU. A bug here costs nothing to fix: the outputs are on
-    # disk, so rerun evaluate.py and report.py by hand.
+    # disk, so rerun score_responses.py and build_report.py by hand.
     for m in ran:
         log(f"evaluating {m['name']}")
         try:
-            evaluate.evaluate(run_dir / m["name"], cfg)
+            score_responses.evaluate(run_dir / m["name"], cfg)
         except Exception as e:
             failures[f"evaluate {m['name']}"] = f"{type(e).__name__}: {e}"
     if ran:
         try:
-            report.report(run_dir, cfg)
+            build_report.report(run_dir, cfg)
         except Exception as e:
             failures["report"] = f"{type(e).__name__}: {e}"
     if failures:

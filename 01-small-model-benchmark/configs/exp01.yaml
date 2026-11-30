@@ -39,7 +39,7 @@ runner:
                         # every cost figure and sweep it in a follow-up.
   request_timeout_s: 600
 
-# One rented GPU serves both models in turn (provision.py), with the same vLLM arguments;
+# One rented GPU serves both models in turn (gpu_server.py), with the same vLLM arguments;
 # only the model ID differs.
 # Inputs go up to 8,192 tokens (Qwen2.5 tokenizer), so 16384 leaves room for the
 # prompt and output. Keep dtype bfloat16 (no quantization) for this experiment.

@@ -22,8 +22,6 @@ The recommendation depends on three things, in this order:
 2. **Cost** per 1,000 requests, among the models that clear the bar.
 3. **Latency**, among the models that clear the bar.
 
-If the accuracy gap between the two models is inside the confidence intervals, treat them as tied on accuracy and decide on cost and latency. If neither clears the bar, the recommendation says so and points to the follow-up experiments or the reference baseline.
-
 ## Principles
 
 - **Scripts and config files, not a UI.** One config file defines an experiment. One command runs it end to end. The script enforces the order of steps, and the config is the record of what ran.
@@ -47,21 +45,26 @@ If the accuracy gap between the two models is inside the confidence intervals, t
     base_v1.txt           system prompts are versioned: a new file per change, never edited
     base_v2.txt           after use. Each config names the one it uses.
   src/
-    provision.py          rent one GPU, serve each model on it with vLLM, tear down
-    run.py                send dataset to an endpoint, write raw outputs
-    evaluate.py           score raw outputs against expected
-    report.py             aggregate results across models
-    run_experiment.py     entry point: provision -> run -> evaluate -> teardown
+    gpu_server.py         rent one GPU, serve each model on it with vLLM, tear down
+    send_requests.py      send dataset to an endpoint, write raw responses
+    score_responses.py    score raw responses against expected
+    build_report.py       build the report comparing models
+    line_key.py           key for matching ingredient lines
+    run_experiment.py     entry point: rent -> send requests -> tear down -> score -> report
   runs/
     exp01/
       config.snapshot.yaml
       <model>/
-        outputs.jsonl     one line per request
-        metrics_before.txt
-        metrics_after.txt
-        results.json      metrics with 95% intervals, failure counts, latency, cost
-        per_row.jsonl     one line per recipe, for paired comparisons in report.py
-      summary.md
+        responses.jsonl             one line per request
+        server_metrics_before.txt
+        server_metrics_after.txt
+        run_info.json               model, machine, price, duration, concurrency
+        vllm.log
+        model_summary.json          aggregated results for one model, built by score_responses.py
+        recipe_scores.jsonl         one line per recipe: status and score counts, written by
+                                    score_responses.py after the GPU is released (rewritten on rescore)
+      report.html                   performance and failure analysis comparing the models,
+                                    built by build_report.py
   viewer/                 optional, last: HTML page to browse results
 ```
 
@@ -92,21 +95,21 @@ settings, and that `runs/<experiment>` does not already exist.
 
 2. **Serve.** Over SSH, stop the previous model (if any), wait until the GPU memory is free, and start `vllm serve` with the model and launch arguments from the config.
 3. **Wait for health.** Poll the server until it reports ready. Abort the model if vLLM exits or the wait times out; the run continues with the next model.
-4. **Snapshot metrics.** Save `GET /metrics` to `metrics_before.txt`.
-5. **Run.** Send every dataset row to the OpenAI-compatible endpoint. Write one line per request to `outputs.jsonl`.
-6. **Snapshot metrics again.** Save to `metrics_after.txt`.
+4. **Snapshot metrics.** Save `GET /metrics` to `server_metrics_before.txt`.
+5. **Run.** Send every dataset row to the OpenAI-compatible endpoint. Write one line per request to `responses.jsonl`.
+6. **Snapshot metrics again.** Save to `server_metrics_after.txt`.
 
 **Once, after the last model:**
 
 7. **Tear down.** Destroy the GPU, in a `finally` block so it runs on failure and Ctrl-C too. Confirm it is gone.
-8. **Evaluate.** Score each `outputs.jsonl` and write `results.json`. This needs no GPU, so a scoring bug costs nothing to fix: rerun it on the saved outputs.
-9. **Report.** `report.py` writes `summary.md` comparing the models.
+8. **Evaluate.** Score each `responses.jsonl` and write `model_summary.json`. This needs no GPU, so a scoring bug costs nothing to fix: rerun it on the saved outputs.
+9. **Report.** `build_report.py` writes `report.html` comparing the models, with performance and failure analysis as separate sections.
 
 One rental serves every model so all models are measured on identical hardware. A run is never extended or partly rerun: if anything needs redoing, delete `runs/<experiment>` and run the whole experiment again, so no model is compared against one measured on a different machine.
 
 ## What gets recorded
 
-Per request, in `outputs.jsonl`:
+Per request, in `responses.jsonl`:
 
 - Row ID, raw model output, parsed output (or the parse error)
 - `prompt_tokens` and `completion_tokens` from the response's `usage` object
@@ -116,15 +119,22 @@ Per request, in `outputs.jsonl`:
 Per model run:
 
 - The difference between the two `/metrics` snapshots: server-side latency, time to first token, queue time, tokens generated. Check metric names against the running server; they vary by vLLM version.
-- Wall-clock duration of the run, the GPU's hourly price, and which GPU and machine it ran on (`run_meta.json`)
+- Wall-clock duration of the run, the GPU's hourly price, and which GPU and machine it ran on (`run_info.json`)
 
 ## Evaluation
 
-Scored separately, not as one number:
+Reported in two parts of `report.html`.
 
-- **Schema-valid rate:** does the output parse and match the schema?
-- **Per-field accuracy:** which fields are right and wrong?
-- **Exact match:** is the whole object correct (name, amount and unit)? `original_text` is only a join key for pairing predicted and expected lines, never scored; see `data/DATASET.md`.
+**Performance**, with accuracy in a lenient view (replies cleaned mechanically first) and a strict view (only replies that are valid and match the schema as received):
+
+- **Recipe exact**, the headline: every ingredient line's name, amount and unit correct, with no extra lines.
+- **Line exact**, pooled across recipes.
+- **Name, amount and unit accuracy.** Both views use one tolerant name rule, chosen after seeing exp02 dev results: the names are equal, or all the words of one are in the other.
+- End-to-end latency, time to first token, output length and cost.
+
+`original_text` is only a join key for pairing predicted and expected lines, never scored; see `data/DATASET.md`.
+
+**Failure analysis:** each request's final status after cleanup (`ok`, `truncated`, `invalid_json`, `schema_invalid`, `request_error`), how many replies were valid JSON and matched the schema before cleanup, and how often each cleanup changed a reply.
 
 Also:
 
@@ -134,13 +144,13 @@ Also:
 
 ## Reference baseline
 
-Run the same dataset and prompt through a hosted frontier model's API using the same `run.py` (it only needs an OpenAI-compatible endpoint, or a thin adapter). This anchors the small models' accuracy and cost.
+Run the same dataset and prompt through a hosted frontier model's API using the same `send_requests.py` (it only needs an OpenAI-compatible endpoint, or a thin adapter). This anchors the small models' accuracy and cost.
 
 ## Build order
 
-1. `run.py` and `evaluate.py` against any OpenAI-compatible endpoint, with a handful of dataset rows.
+1. `send_requests.py` and `score_responses.py` against any OpenAI-compatible endpoint, with a handful of dataset rows.
 2. Launch vLLM on a rented GPU by hand. Run both models. Check the numbers look sane.
-3. `provision.py`: rent, serve models over SSH, and tear down through the provider's API.
+3. `gpu_server.py`: rent, serve models over SSH, and tear down through the provider's API.
 4. `run_experiment.py`: tie the steps together.
 5. Failure analysis and the one-page recommendation.
 6. Optional: HTML results viewer.

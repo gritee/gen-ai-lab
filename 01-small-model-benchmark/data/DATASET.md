@@ -120,7 +120,7 @@ article bodies and can drop recipe cards.
   therefore not always reproduce it, so `original_text` is not scored. Scoring uses it only to
   pair each predicted ingredient with an expected one, and scores name, amount and unit.
 - **"On the page" is a loose check.** For a row to be kept, each label line's letters-and-digits
-  key (`src/textkey.py`, the same key the scorer uses for pairing) must occur anywhere in the
+  key (`src/line_key.py`, the same key the scorer uses for pairing) must occur anywhere in the
   page's text with punctuation, spacing and line breaks removed. It does not need to be a line
   of its own, so a label line can be "present" only inside a longer line or split across
   elements, and a short line such as "1 egg" can match by chance (list items are exempt from the

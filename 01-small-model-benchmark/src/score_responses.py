@@ -1,31 +1,38 @@
-"""Score outputs.jsonl against the dataset's expected ingredients. Reads files only; never
+"""Score responses.jsonl against the dataset's expected ingredients. Reads files only; never
 touches a GPU, so a scoring change costs nothing: rerun it on the saved outputs.
 
-    python src/evaluate.py configs/exp01.yaml            # every model in runs/<experiment>/
+    python src/score_responses.py configs/exp01.yaml            # every model in runs/<experiment>/
 
-Writes, per model directory, results.json (summary) and per_row.jsonl (one line per recipe, for
-paired comparisons in report.py).
+Writes, per model directory, model_summary.json (summary) and recipe_scores.jsonl (one line per recipe: its
+status and score counts).
 
 How a model's reply is scored
 -----------------------------
 Two views of the same outputs, so formatting slips and extraction errors can be told apart:
 
-- strict:  only a reply that is valid JSON and matches output_schema counts. Anything else scores
-           zero for that recipe. This is what a consumer using json.loads plus a schema check gets.
-- lenient: also accept a reply that becomes valid JSON after mechanical cleanup (code fence
-           removed, text around the array removed, bare fractions like 1/4 turned into decimals),
-           and turn amounts written as text ("1/4", "¼") into numbers. Replies that are still
-           not valid JSON, or were cut off, score zero.
+- strict:  only a reply that is, as received, valid JSON matching output_schema counts. Anything
+           else scores zero for that recipe. This is what a consumer using json.loads plus a
+           schema check gets.
+- lenient: every reply is scrubbed first: if it is not valid JSON, mechanical cleanups are tried
+           (code fence removed, text around the array removed, bare fractions such as 1/4 or ¼
+           turned into decimals), then amounts written as text ("1/4", "¼") become numbers. A
+           list that still breaks the schema is scored anyway. Replies that are still not valid
+           JSON, or were cut off, score zero.
+
+Each request gets one final status, judged after scrubbing: ok, truncated, invalid_json,
+schema_invalid, or request_error. For failure analysis, model_summary.json also records how many
+replies were valid JSON and matched the schema before cleanup, and how many each cleanup changed.
 
 Lines are paired by `original_text`, used only as a join key and never scored: the labels' text
 is the JSON-LD version of each line, which can differ from the page ("1/4" vs "¼"), so it is not
-a fair target. Two texts pair when their letters-and-digits keys (src/textkey.py) are equal, then
+a fair target. Two texts pair when their letters-and-digits keys (src/line_key.py) are equal, then
 when those keys are at least 80% similar. A line the model dropped counts as wrong for every
-field; a line it invented counts against precision. Order is not scored. Per-field rules:
+field; a line it invented stops the recipe being exact. Order is not scored. Per-field rules:
 
 - name: equal after lowercasing and whitespace cleanup, or one name's words are all contained in the
         other's ("almonds" and "slivered almonds" match; "oil" and "olive oil" also match).
-        `name_exact_acc` reports the stricter equal-only rate next to it.
+        The same rule applies in both views. It was kept as the only name rule after seeing
+        exp02 dev results.
 - amount: equal numbers within 0.01 (or 0.5%), or both null. In the lenient view a string such as
           "1/4", "1 1/2" or "¼" is first turned into a number; in the strict view it is wrong.
 - unit: equal after lowercasing, removing periods, mapping common abbreviations (tbsp, oz, ...)
@@ -49,7 +56,7 @@ from collections import deque
 from difflib import SequenceMatcher
 from pathlib import Path
 
-from textkey import letters_and_digits
+from line_key import letters_and_digits
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -69,18 +76,15 @@ UNIT_ALIASES = {"tbsp": "tablespoon", "tbs": "tablespoon", "tsp": "teaspoon", "c
 LINE_METRICS = {
     "recipe_exact": ("recipe_exact", "one"),
     "line_exact": ("exact", "n_exp"),
-    "line_recall": ("matched", "n_exp"),
-    "line_precision": ("matched", "n_pred"),
     "name_acc": ("name", "n_exp"),
-    "name_exact_acc": ("name_exact", "n_exp"),
     "amount_acc": ("amount", "n_exp"),
     "unit_acc": ("unit", "n_exp"),
 }
-PARSE_METRICS = {
-    "strict_parse": ("parsed_strict", "one"),
+BEFORE_CLEANUP_METRICS = {
+    "valid_json": ("parsed_strict", "one"),
     "schema_valid": ("schema_valid", "one"),
-    "lenient_parse": ("parsed_lenient", "one"),
 }
+CLEANUPS = ("code_fence", "extra_text", "bare_fraction", "text_amount")
 
 
 # --- schema check (stdlib; covers what output_schema uses) -----------------------------------
@@ -123,6 +127,7 @@ def schema_error(value, schema, path="$"):
 
 _FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
 _FRACTION = re.compile(r'("amount"\s*:\s*)(?:(\d+)\s+)?(\d+)\s*/\s*(\d+)(?=\s*[,}])')
+_BARE_VULGAR = re.compile(r'("amount"\s*:\s*)(\d+)?\s*([\u00bc-\u00be\u2150-\u215e])(?=\s*[,}])')
 
 
 def _fraction_to_decimal(m):
@@ -131,24 +136,34 @@ def _fraction_to_decimal(m):
     return f"{m.group(1)}{whole + num / den if den else 0}"
 
 
+def _vulgar_to_decimal(m):
+    return f"{m.group(1)}{round(int(m.group(2) or 0) + unicodedata.numeric(m.group(3)), 4)}"
+
+
+def _bare_fractions(text):
+    return _BARE_VULGAR.sub(_vulgar_to_decimal, _FRACTION.sub(_fraction_to_decimal, text))
+
+
 def recover(raw):
-    """Try mechanical cleanups in order, each on top of the last. Returns (parsed, fix) where fix
-    names the first cleanup after which the text parsed, or (None, 'unparseable')."""
-    if not raw or not raw.strip():
-        return None, "empty_output"
-    text = raw.strip()
+    """For a reply that is not valid JSON: try mechanical cleanups in order, each on top of the
+    last, until it parses. Returns (ok, parsed, names of the cleanups that changed the text)."""
+    text = (raw or "").strip()
     steps = [
         ("code_fence", lambda s: (_FENCE.search(s).group(1) if _FENCE.search(s) else s).strip()),
         ("extra_text", lambda s: s[s.find("["): s.rfind("]") + 1] if "[" in s and "]" in s else s),
-        ("bare_fraction", lambda s: _FRACTION.sub(_fraction_to_decimal, s)),
+        ("bare_fraction", _bare_fractions),
     ]
+    changed = []
     for name, fn in steps:
-        text = fn(text)
+        new = fn(text)
+        if new != text:
+            changed.append(name)
+        text = new
         try:
-            return json.loads(text), name
+            return True, json.loads(text), changed
         except ValueError:
             continue
-    return None, "unparseable"
+    return False, None, []
 
 
 # --- matching and per-line scoring -----------------------------------------------------------
@@ -256,7 +271,7 @@ def match_lines(expected, predicted):
 
 def score_lines(expected, predicted):
     """Counts for one recipe. `predicted` is a list (possibly empty) of whatever the model returned."""
-    c = dict.fromkeys(("matched", "name", "name_exact", "amount", "unit", "exact"), 0)
+    c = dict.fromkeys(("matched", "name", "amount", "unit", "exact"), 0)
     c["n_exp"], c["n_pred"] = len(expected), len(predicted)
     for i, j in match_lines(expected, predicted):
         e, p = expected[i], predicted[j]
@@ -266,7 +281,6 @@ def score_lines(expected, predicted):
             "unit": _unit_key(e["unit"]) == _unit_key(p.get("unit")),
         }
         c["matched"] += 1
-        c["name_exact"] += _norm(e["name"]) == _norm(p.get("name"))
         for k, v in ok.items():
             c[k] += v
         c["exact"] += all(ok.values())
@@ -281,32 +295,38 @@ def classify(rec, schema):
     """What happened to one request, and the lines to score under each view.
 
     Returns (row_info, strict_list, lenient_list); the lists are [] when nothing is scorable.
+    `parsed_strict` and `schema_valid` describe the reply as received; `status`, `schema_error`
+    and `cleanups` describe it after scrubbing.
     """
-    info = {"id": rec["id"], "status": "ok", "fix": None, "parsed_strict": 0, "schema_valid": 0,
-            "parsed_lenient": 0, "schema_error": None, "amounts_normalized": 0}
+    info = {"id": rec["id"], "status": "ok", "parsed_strict": 0, "schema_valid": 0,
+            "cleanups": [], "schema_error": None, "amounts_normalized": 0}
     if rec.get("error"):
         info["status"] = "request_error"
         return info, [], []
     if rec["finish_reason"] == "length":
         info["status"] = "truncated"
         return info, [], []
-    parsed, fix = (rec["parsed"], None) if rec["parse_error"] is None else recover(rec["raw_output"])
-    info["fix"] = fix
-    if parsed is None:
-        info["status"] = fix                    # empty_output or unparseable
-        return info, [], []
-    info["parsed_strict"] = int(rec["parse_error"] is None)
-    info["parsed_lenient"] = int(isinstance(parsed, list))
-    err = schema_error(parsed, schema)
-    info["schema_error"] = err
-    info["schema_valid"] = int(info["parsed_strict"] and err is None)
-    if fix:
-        info["status"] = f"recovered_{fix}"     # lenient scores it, strict does not
-    elif err:
+    strict = []
+    if rec["parse_error"] is None:
+        parsed = rec["parsed"]
+        info["parsed_strict"] = 1
+        if schema_error(parsed, schema) is None:
+            info["schema_valid"] = 1
+            strict = parsed
+    else:
+        ok, parsed, info["cleanups"] = recover(rec["raw_output"])
+        if not ok:
+            info["status"] = "invalid_json"     # includes empty replies
+            return info, [], []
+    lenient = []
+    if isinstance(parsed, list):
+        lenient, info["amounts_normalized"] = normalize_amounts(parsed)
+        parsed = lenient
+        if info["amounts_normalized"]:
+            info["cleanups"] = info["cleanups"] + ["text_amount"]
+    info["schema_error"] = schema_error(parsed, schema)
+    if info["schema_error"]:
         info["status"] = "schema_invalid"
-    lenient = parsed if isinstance(parsed, list) else []
-    lenient, info["amounts_normalized"] = normalize_amounts(lenient)
-    strict = parsed if info["schema_valid"] else []
     return info, strict, lenient
 
 
@@ -344,13 +364,9 @@ def performance(records):
     lat = [r["latency_s"] for r in ok]
     ttft = [r["ttft_s"] for r in ok if r["ttft_s"] is not None]
     comp = [r["completion_tokens"] for r in ok if r["completion_tokens"] is not None]
-    decode = [(r["latency_s"] - r["ttft_s"]) / (r["completion_tokens"] - 1) * 1000 for r in ok
-              if r["ttft_s"] is not None and (r["completion_tokens"] or 0) > 1]
     return {
-        "latency_s": {"mean": statistics.mean(lat), "p50": _pct(lat, .5), "p95": _pct(lat, .95)},
+        "end_to_end_latency_s": {"mean": statistics.mean(lat), "p50": _pct(lat, .5), "p95": _pct(lat, .95)},
         "ttft_s": {"p50": _pct(ttft, .5), "p95": _pct(ttft, .95)},
-        "decode_ms_per_token_p50": _pct(decode, .5),
-        "prompt_tokens_mean": statistics.mean(r["prompt_tokens"] for r in ok),
         "completion_tokens": {"mean": statistics.mean(comp), "p50": _pct(comp, .5),
                               "max": max(comp), "total": sum(comp)},
     } if ok else {}
@@ -372,28 +388,28 @@ def cost(meta, n_rows):
 # --- entry points ----------------------------------------------------------------------------
 
 def evaluate(model_dir, cfg):
-    """Read <model_dir>/outputs.jsonl and run_meta.json (price, duration), write
-    <model_dir>/results.json and per_row.jsonl, and return the results dict."""
+    """Read <model_dir>/responses.jsonl and run_info.json (price, duration), write
+    <model_dir>/model_summary.json and recipe_scores.jsonl, and return the results dict."""
     from run_experiment import select_rows   # lazy: run_experiment imports this module
 
     model_dir = Path(model_dir)
     expected = {r["id"]: r["expected"] for r in select_rows(cfg)}
     records = {}
-    for line in (model_dir / "outputs.jsonl").read_text().splitlines():
+    for line in (model_dir / "responses.jsonl").read_text().splitlines():
         rec = json.loads(line)
         records[rec["id"]] = rec
-    meta_path = model_dir / "run_meta.json"
+    meta_path = model_dir / "run_info.json"
     meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
     schema = cfg["output_schema"]
 
-    rows, per_row = [], []
+    rows, recipe_scores = [], []
     for rid, exp in expected.items():
         rec = records.get(rid) or {"id": rid, "error": "no output line", "finish_reason": None}
         info, strict_list, lenient_list = classify(rec, schema)
         lenient, strict = score_lines(exp, lenient_list), score_lines(exp, strict_list)
         rows.append({**info, **{f"lenient_{k}": v for k, v in lenient.items()},
                      **{f"strict_{k}": v for k, v in strict.items()}, "one": 1})
-        per_row.append({**info, "lenient": lenient, "strict": strict})
+        recipe_scores.append({**info, "lenient": lenient, "strict": strict})
 
     rng = random.Random(BOOTSTRAP_SEED)
     scoring = {}
@@ -409,10 +425,9 @@ def evaluate(model_dir, cfg):
         "model": meta.get("model") or model_dir.name,
         "rows": len(rows),
         "rows_without_output": sum(1 for rid in expected if rid not in records),
-        "parsing": summarize(rows, PARSE_METRICS, rng),
         "scoring": scoring,
-        "amount_text_normalized": {"rows": sum(1 for r in rows if r["amounts_normalized"]),
-                                   "values": sum(r["amounts_normalized"] for r in rows)},
+        "before_cleanup": summarize(rows, BEFORE_CLEANUP_METRICS, rng),
+        "cleanups": {name: sum(name in r["cleanups"] for r in rows) for name in CLEANUPS},
         "row_status": {k: {"count": len(v), "example_ids": v[:EXAMPLE_IDS]}
                        for k, v in sorted(statuses.items(), key=lambda kv: -len(kv[1]))},
         "performance": performance(list(records.values())),
@@ -420,9 +435,9 @@ def evaluate(model_dir, cfg):
         "method": {"bootstrap_n": BOOTSTRAP_N, "bootstrap_seed": BOOTSTRAP_SEED,
                    "fuzzy_min": FUZZY_MIN, "split": cfg["dataset"]["split"]},
     }
-    (model_dir / "results.json").write_text(json.dumps(results, indent=2))
-    with open(model_dir / "per_row.jsonl", "w") as f:
-        for r in per_row:
+    (model_dir / "model_summary.json").write_text(json.dumps(results, indent=2))
+    with open(model_dir / "recipe_scores.jsonl", "w") as f:
+        for r in recipe_scores:
             f.write(json.dumps(r) + "\n")
     return results
 
@@ -442,12 +457,14 @@ def _cli():
     for m in cfg["models"]:
         res = evaluate(run_dir / m["name"], cfg)
         print(f"\n{m['name']}  ({res['rows']} recipes, split {res['method']['split']})")
-        for k, v in res["parsing"].items():
-            print(f"  {k:<18} {_fmt(v)}")
         for view in ("lenient", "strict"):
             print(f"  -- {view} scoring")
             for k, v in res["scoring"][view].items():
                 print(f"  {k:<18} {_fmt(v)}")
+        print("  -- before cleanup")
+        for k, v in res["before_cleanup"].items():
+            print(f"  {k:<18} {_fmt(v)}")
+        print("  cleanups applied:", res["cleanups"])
         print("  row status:", {k: v["count"] for k, v in res["row_status"].items()})
 
 

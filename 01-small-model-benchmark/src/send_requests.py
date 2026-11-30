@@ -3,8 +3,8 @@
 Knows nothing about Vast.ai or GPUs: it needs a base URL and a model name, so the same code
 serves the small models and a hosted reference model. Standard library only.
 
-    python src/run.py configs/exp01.yaml --base-url http://host:8000 --model Qwen/Qwen2.5-0.5B-Instruct \\
-        --out /tmp/outputs.jsonl --limit 5
+    python src/send_requests.py configs/exp01.yaml --base-url http://host:8000 --model Qwen/Qwen2.5-0.5B-Instruct \\
+        --out /tmp/responses.jsonl --limit 5
     # hosted reference model: --base-url https://api.example.com --api-key-env MY_KEY_VAR
 
 Two optional request settings come from the config (absent means off, so older configs behave as
@@ -114,8 +114,8 @@ def _one_request(row, url, headers, body, timeout_s, prefill=None):
     return rec
 
 
-def run(rows, base_url, model, cfg, outputs_path, api_key=None, log=print):
-    """Send every row to `base_url`/v1/chat/completions and write `outputs_path` (outputs.jsonl).
+def run(rows, base_url, model, cfg, responses_path, api_key=None, log=print):
+    """Send every row to `base_url`/v1/chat/completions and write `responses_path` (responses.jsonl).
 
     rows: list of dataset dicts (id, input, expected).
     model: the model name the server expects in requests (the Hugging Face ID).
@@ -135,7 +135,7 @@ def run(rows, base_url, model, cfg, outputs_path, api_key=None, log=print):
 
     lock = threading.Lock()
     done = errors = 0
-    with open(outputs_path, "w") as out, ThreadPoolExecutor(max_workers=workers) as pool:
+    with open(responses_path, "w") as out, ThreadPoolExecutor(max_workers=workers) as pool:
         def work(row):
             nonlocal done, errors
             rec = _one_request(row, url, headers, _request_body(row, model, system_prompt, cfg),
@@ -149,7 +149,7 @@ def run(rows, base_url, model, cfg, outputs_path, api_key=None, log=print):
                     log(f"  {done}/{len(rows)} requests done, {errors} errors")
         list(pool.map(work, rows))   # list() re-raises anything unexpected from a worker
     if errors == len(rows):
-        raise RuntimeError(f"All {len(rows)} requests failed; first error in {outputs_path}")
+        raise RuntimeError(f"All {len(rows)} requests failed; first error in {responses_path}")
     return {"requests": len(rows), "errors": errors}
 
 
@@ -159,7 +159,7 @@ def _cli():
     ap.add_argument("config")
     ap.add_argument("--base-url", required=True)
     ap.add_argument("--model", required=True)
-    ap.add_argument("--out", required=True, help="outputs.jsonl path to write")
+    ap.add_argument("--out", required=True, help="responses.jsonl path to write")
     ap.add_argument("--limit", type=int, help="only the first N rows, for a quick check")
     ap.add_argument("--api-key-env", help="name of the environment variable holding the API key")
     args = ap.parse_args()

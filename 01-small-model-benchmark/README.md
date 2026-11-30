@@ -18,8 +18,8 @@ what a real project would do, what this one does, and why. Read the numbers with
 | Labels | Have people check them, and define "ingredient" by what the customer needs (a shopper wants "slivered almonds") | Uses `ingredient-parser-nlp` output as is. It is not ground truth (see [data/DATASET.md](data/DATASET.md)) and treats "slivered" or "chopped" as preparation | Relabeling is a project of its own. The parser's habits are the target |
 | Prompt | Tune it to the customer's definition | Tune it toward the parser's conventions, using train-split labels only, so scores are higher and a later LoRA fine-tune learns the same habits | A cleaner model comparison, and the same target for prompting and fine-tuning |
 | Input | Clean pages in the app before the model call | The dataset is already visible text, one block per line with no markers added (no bullets, no heading marks), and nothing more is done to help the model | Finding the ingredient list in that text is part of what is measured |
-| Post-processing | Ship fixes for format slips (code fences, `1/4`) as pipeline code | `src/evaluate.py` reports a strict view (no fixes) and a lenient view (mechanical fixes), and normalizes casing, unit spelling and amount rounding when comparing, accepts a name when one name's words contain the other's, and turns amounts written as text (`"1/4"`, `"¼"`) into numbers. `original_text` only pairs predicted lines with expected ones and is never scored | Not designing a product pipeline. Both views are shown so the rescue is visible |
-| Concurrency and cost | Measure at the expected load | Concurrency 1, so latency is the model's own. Cost is hourly price times run time, excluding server start-up, stated with concurrency | One honest load level now, a sweep later |
+| Post-processing | Ship fixes for format slips (code fences, `1/4`) as pipeline code | `src/score_responses.py` reports a strict view (no fixes) and a lenient view (mechanical fixes, including bare `1/4` or `¼`), and normalizes casing, unit spelling and amount rounding when comparing, accepts a name when one name's words contain the other's (kept as the only name rule after seeing exp02 dev results), and turns amounts written as text (`"1/4"`, `"¼"`) into numbers. `original_text` only pairs predicted lines with expected ones and is never scored | Not designing a product pipeline. Both views are shown so the rescue is visible |
+| Concurrency and cost | Measure at the expected load | Concurrency 1, so latency has no queueing. It is end to end, including the network. Cost is hourly price times run time, excluding server start-up, stated with concurrency | One honest load level now, a sweep later |
 | Test data | Touch the test set once | Same: tune on dev, use test once at the end | This rigor is cheap and keeps the final numbers honest |
 | Hardware | Compare on the same machine | Same: one rented GPU serves both models | Otherwise the cost and latency comparison is meaningless |
 | Reproducibility | Version everything that changes results | Prompts are versioned files (`prompts/base_v1.txt`, ...), and each config names one. Each run folder keeps a copy of its config and prompt | A result can be tied to the exact prompt that produced it. The dataset and splits are not versioned: they are rebuilt in place, so compare runs only on the same build |
@@ -42,7 +42,7 @@ viewer/      optional results viewer
 
 ## One-time GPU setup (Vast.ai)
 
-`src/provision.py` starts each model by logging in to the rented machine over SSH, so it needs
+`src/gpu_server.py` starts each model by logging in to the rented machine over SSH, so it needs
 an SSH key registered with your Vast account:
 
 ```sh
