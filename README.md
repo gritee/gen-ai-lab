@@ -3,7 +3,7 @@
 This project is practice for applied AI and forward deployed engineering work: compare models on
 a structured-output task and recommend one. These notes cover what was learned and where the
 exercise departs from a real project. For results, see
-[RECOMMENDATION.md](RECOMMENDATION.md).
+[RECOMMENDATION.md](01-small-model-benchmark/RECOMMENDATION.md).
 
 ## Preparation and analysis were most of the work
 
@@ -47,7 +47,7 @@ because the details being skipped are often the skills worth practicing.
 | Shortcut | What a real project would need |
 |---|---|
 | Labels from a parser, unchecked | Reviewed labels and a customer's definition of an ingredient |
-| Accuracy target and tolerant name rule chosen after seeing results | Both agreed before the final evaluation |
+| No accuracy requirement set; tolerant name rule chosen after seeing results | Work with the customer to set a required accuracy and agree on the name rule, both before the final evaluation |
 | One request at a time | Cost and latency at expected load |
 | No manual failure review | Reading, categorizing and counting wrong outputs |
 | Hosted model run once with some different settings | Its settings and variation examined |
@@ -80,4 +80,4 @@ vLLM applied each model's own sampling defaults from `generation_config.json`. R
 overrode temperature, but not the repetition penalty, which stayed on at a different strength for
 each small model. The run config did not show this; the server log did. When recording a run,
 check the effective settings in the logs as well as the requested ones. Details are in the
-[appendix](APPENDIX.md#vllm-defaults-that-were-also-in-effect).
+[appendix](01-small-model-benchmark/APPENDIX.md#vllm-defaults-that-were-also-in-effect).

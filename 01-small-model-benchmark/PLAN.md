@@ -12,15 +12,17 @@ Given a dataset of text inputs with expected structured outputs, answer:
 - What does each cost per 1,000 requests at a realistic load?
 - How does each compare with a hosted frontier model as a reference point?
 
-The deliverable is a one-page recommendation written for an imaginary customer, backed by the results files.
+The deliverable is a one-page recommendation, backed by the results files. It assumes no customer or traffic level.
 
 ## Recommendation criteria
 
-The recommendation depends on three things, in this order:
+No accuracy requirement is set, so the recommendation does not judge any setup acceptable or ready for use. These criteria were revised after seeing exp02 `dev` results.
 
-1. **Accuracy.** No minimum is fixed in advance. The recommendation reviews measured performance and errors, then states what level and conditions would be acceptable for the intended use (for example, a person reviewing every recipe). This is a decision made after seeing results, not an independent pass or fail test. It is marked as proposed unless a customer has accepted it; for the imaginary customer, acceptance is labelled as an assumption. It can also conclude that the accuracy is not acceptable, or that more information is needed before deciding.
-2. **Cost** per 1,000 requests, among the models whose accuracy is acceptable under those conditions. Cost and latency do not make unacceptable accuracy acceptable.
-3. **Latency**, among the same models.
+1. **Accuracy** decides which of the two small models to carry forward. The hosted model is a reference, not a candidate. Report measured performance and errors, including how much the result depends on the name rule.
+2. **Cost** is reported with its basis and load. A cost comparison does not imply equal accuracy.
+3. **Latency** is reported with its measurement conditions. Lower cost or latency does not make up for an accuracy gap.
+
+Applying the results to a real use means first defining what counts as correct and setting the required accuracy, before the final evaluation.
 
 ## Principles
 
@@ -186,9 +188,11 @@ models' accuracy and cost. It is not ground truth or a score ceiling.
 
 ## Follow-up experiments
 
-Each is a new config file, not new code:
+None has been run. Change one thing at a time, against a control run in the same experiment on the same dataset build. Because a run is never extended, each comparison reruns every model in it. Use `dev` while experimenting and keep `test` for the final setups. Most need only a new config file; the exceptions are noted.
 
-- Prompt variants on the same model
-- Constrained decoding on versus off
-- Different concurrency levels, for the cost and latency curve
-- Base model versus a fine-tuned LoRA adapter of itself, served by vLLM
+- **Repetition penalty off:** add `generation-config: vllm` to `vllm.args`, for both small models. This also turns off their other `generation_config.json` defaults; requests already set temperature 0. Confirm the effective settings in the server logs. Run this first, and decide the setting for later runs.
+- **Constrained decoding on versus off:** set `constrained_decoding`. Before a full run, check how it works with the `[` reply prefill, which may conflict with a schema that must itself start with `[`. If the prefill has to go, remove it from the control too. The setting also reaches the hosted request, so check that the provider accepts it or remove it in `params`.
+- **Prompt variants on the same model:** a new prompt file per variant, such as one targeting size words returned as units. Take examples from `train` only. A config names one prompt, so each variant is its own run with the same dataset build.
+- **More sizes in the family:** add Qwen2.5 1.5B and 3B Instruct to `models`. Check each model's `generation_config.json` for settings that differ.
+- **The 7B versus a fine-tuned LoRA adapter of itself:** train on `train` only, then serve with vLLM. This needs new code for training and probably for serving, since every model currently gets the same vLLM arguments.
+- **Different concurrency levels,** for the cost and latency curve: set `runner.concurrency`, one run per level. Check that outputs and accuracy stay comparable across levels. Timing should cover a long enough run to reach steady load.
