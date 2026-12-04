@@ -1,0 +1,96 @@
+# Experiment 03: QLoRA fine-tuning of Qwen2.5-7B-Instruct. See runs/exp03/README.md.
+# DRAFT, not runnable yet: the current code does not read `training`, `lora` or `adapter_step`.
+# Run as is, it would serve the unchanged base model under every name.
+
+experiment: exp03
+
+dataset:
+  path: data/dataset.jsonl
+  splits_path: data/splits.json
+  split: dev                    # benchmark split. test is not scored in this experiment
+  train_split: train
+  sha256: e5b9a6fa85a47fdd773b58c984e483af7c63cee92cc061520ea802228c4f8ad2
+
+prompt:
+  base_file: prompts/base_v2.txt   # same system message for training and inference
+
+output_schema:
+  type: array
+  items:
+    type: object
+    additionalProperties: false
+    required: [name, amount, unit, original_text]
+    properties:
+      name: {type: string}
+      amount: {type: [number, "null"]}
+      unit: {type: [string, "null"]}
+      original_text: {type: string}
+
+training:
+  base_model: Qwen/Qwen2.5-7B-Instruct
+  revision: null                # TODO: pin the commit hash; serving must use the same one
+  quantization:
+    load_in_4bit: true
+    quant_type: nf4
+    double_quant: true
+    compute_dtype: bfloat16
+  lora:
+    r: 16
+    alpha: 16
+    dropout: 0.05
+    target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+  optimizer: adamw
+  learning_rate: 0.0002
+  lr_schedule: constant_with_warmup
+  warmup_steps: 20
+  batch_size: 1
+  gradient_accumulation_steps: 8
+  num_epochs: 3                 # 174 optimizer steps per epoch, 522 in total
+  gradient_checkpointing: true
+  seed: 42
+  snapshot_steps: [22, 44, 87, 174, 261, 348, 435, 522]
+
+sampling:                       # as exp02; other settings come from the model's generation_config.json
+  temperature: 0
+  max_tokens: 4096
+  seed: 42
+  stop: ["```"]
+
+constrained_decoding: false
+
+runner:
+  prefill: "["
+  concurrency: 8
+  request_timeout_s: 600
+
+vllm:
+  image: vllm/vllm-openai:v0.34.0   # TODO: confirm the tag exists
+  args:
+    dtype: bfloat16
+    max-model-len: 16384
+    gpu-memory-utilization: 0.90
+  lora:                         # new: the code turns this into --enable-lora and --lora-modules
+    max_lora_rank: 16
+
+models:                         # one server; adapter_step selects the snapshot, absent means base
+  - {name: base,     hf_id: Qwen/Qwen2.5-7B-Instruct}
+  - {name: step-022, hf_id: Qwen/Qwen2.5-7B-Instruct, adapter_step: 22}
+  - {name: step-044, hf_id: Qwen/Qwen2.5-7B-Instruct, adapter_step: 44}
+  - {name: step-087, hf_id: Qwen/Qwen2.5-7B-Instruct, adapter_step: 87}
+  - {name: step-174, hf_id: Qwen/Qwen2.5-7B-Instruct, adapter_step: 174}
+  - {name: step-261, hf_id: Qwen/Qwen2.5-7B-Instruct, adapter_step: 261}
+  - {name: step-348, hf_id: Qwen/Qwen2.5-7B-Instruct, adapter_step: 348}
+  - {name: step-435, hf_id: Qwen/Qwen2.5-7B-Instruct, adapter_step: 435}
+  - {name: step-522, hf_id: Qwen/Qwen2.5-7B-Instruct, adapter_step: 522}
+
+provider:
+  name: vast.ai
+  offer_id: 19239743            # from exp02, may be gone; the search below finds a replacement
+  gpu: RTX_4090
+  num_gpus: 1
+  vram_gb: 24
+  price_per_hour_usd: null      # fill in at rental
+  region: unknown
+  disk_gb: 64
+  ssh_key_file: ~/.ssh/vast_ai
+  search_query: "num_gpus=1 gpu_name=RTX_4090 reliability>0.98 rentable=true verified=true cuda_max_good>=13.0"
